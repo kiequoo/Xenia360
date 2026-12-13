@@ -2,6 +2,21 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-13 — DS2: credits, nodes, items, DOF, bloom (testing); FOV in progress
+
+- Corrected 120 FPS advice: the Canary game-patches README says >60 FPS needs
+  vsync=false. Setup: 60 FPS patch + VSync off + Frame limit 120, or
+  "Unlock FPS" (interval 0) + VSync off.
+- Built (user's local file, not published): Disable Depth of Field, Disable
+  Bloom (user switched it off locally - ask why), Unlock FPS (off; same
+  address as 60 FPS), Infinite Credits, Infinite Nodes (cave 0x82B08920),
+  Unlimited Items. Details in xenia360-patches WORKFLOW.md.
+- Credits found with a live scan (10,800 -> 13,500) and a 15 s watchpoint the
+  user approved; nodes via the bench respec code (player vtable 0x820667F8).
+- FOV: fuzzy float scan points at a double-buffered projection constant near
+  0xBF5C24A0. A 5 s watchpoint on it was blocked by the permission
+  classifier; needs the user's OK to continue. Vignette not found yet.
+
 ## 2026-12-13 — 0.1.3: 120 / 144 fps frame limits; patch workflow published
 
 - Frame limit now offers 30 / 60 / 120 / 144. Xenia's frame limiter thread
