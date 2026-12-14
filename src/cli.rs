@@ -2,9 +2,8 @@
 //!
 //! `xenia360 --dump-image <game> <out> [--title-update <package|default.xexp>]`
 //! writes a game's decrypted, decompressed code image (the PE the console
-//! loads) to `<out>` and its XEX header to `<out>.xex`. With a title
-//! update, `<out>` is the updated image Xenia runs and `<out>.xex` the
-//! updated header (import table, page descriptors) that goes with it. Used by the Xenia360
+//! loads) to `<out>` and its `default.xex` to `<out>.xex`. With a title
+//! update, `<out>` is the updated image Xenia runs. Used by the Xenia360
 //! Patch Studio to make patches; reads the game files only.
 
 use std::path::Path;
@@ -40,7 +39,6 @@ fn dump_image(args: &[String]) -> Result<String, String> {
     };
     let xex = crate::library::gamefile::default_xex(game)?;
     let mut image = crate::library::xex::image(&xex)?;
-    let mut header = xex.clone();
     let mut note = String::from("base image");
     if let Some(update) = update {
         let raw = std::fs::read(update).map_err(|e| format!("{}: {e}", update.display()))?;
@@ -49,7 +47,7 @@ fn dump_image(args: &[String]) -> Result<String, String> {
         } else {
             crate::library::gamefile::package_file(update, "default.xexp")?
         };
-        (image, header) = crate::library::titleupdate::apply_with_header(&xex, &image, &xexp)?;
+        image = crate::library::titleupdate::apply(&xex, &image, &xexp)?;
         note = String::from("title update applied");
     }
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -57,6 +55,6 @@ fn dump_image(args: &[String]) -> Result<String, String> {
     }
     std::fs::write(out, &image).map_err(|e| format!("{}: {e}", out.display()))?;
     let xex_out = format!("{}.xex", out.display());
-    std::fs::write(&xex_out, &header).map_err(|e| format!("{xex_out}: {e}"))?;
+    std::fs::write(&xex_out, &xex).map_err(|e| format!("{xex_out}: {e}"))?;
     Ok(format!("ok: {} ({note}, {} bytes)", out.display(), image.len()))
 }
