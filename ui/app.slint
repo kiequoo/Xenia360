@@ -196,7 +196,7 @@ component OnScreenKeyboard inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 6px * root.scale;
-            for ch[i] in ["A", "S", "D", "F", "G", "H", "J", "K", "L"]: KeyboardKey {
+            for ch[i] in ["A", "S", "D", "F", "G", "H", "J", "K", "L", "_"]: KeyboardKey {
                 label: ch;
                 key-index: 20 + i;
                 focus-index: root.focus-index;
@@ -207,9 +207,9 @@ component OnScreenKeyboard inherits Rectangle {
         }
         HorizontalLayout {
             spacing: 6px * root.scale;
-            for ch[i] in ["Z", "X", "C", "V", "B", "N", "M"]: KeyboardKey {
+            for ch[i] in ["Z", "X", "C", "V", "B", "N", "M", ".", "-"]: KeyboardKey {
                 label: ch;
-                key-index: 29 + i;
+                key-index: 30 + i;
                 focus-index: root.focus-index;
                 scale: root.scale;
                 width: 52px * root.scale; height: 48px * root.scale;
@@ -217,18 +217,26 @@ component OnScreenKeyboard inherits Rectangle {
             }
             KeyboardKey {
                 label: "⌫";
-                key-index: 36;
+                key-index: 39;
                 focus-index: root.focus-index;
                 scale: root.scale;
-                width: 76px * root.scale; height: 48px * root.scale;
+                width: 52px * root.scale; height: 48px * root.scale;
                 pressed => { root.char-typed("\u{7f}"); }
             }
         }
         HorizontalLayout {
             spacing: 6px * root.scale;
+            for ch[i] in [":", "/", ","]: KeyboardKey {
+                label: ch;
+                key-index: 40 + i;
+                focus-index: root.focus-index;
+                scale: root.scale;
+                width: 52px * root.scale; height: 48px * root.scale;
+                pressed => { root.char-typed(ch); }
+            }
             KeyboardKey {
                 label: "SPACE";
-                key-index: 37;
+                key-index: 43;
                 focus-index: root.focus-index;
                 scale: root.scale;
                 width: 180px * root.scale; height: 48px * root.scale;
@@ -236,7 +244,7 @@ component OnScreenKeyboard inherits Rectangle {
             }
             KeyboardKey {
                 label: root.done-label;
-                key-index: 38;
+                key-index: 44;
                 focus-index: root.focus-index;
                 scale: root.scale;
                 width: 120px * root.scale; height: 48px * root.scale;
@@ -1139,9 +1147,15 @@ component XeniaSettingsPage inherits Rectangle {
     in property <bool> controller;
     in property <string> build;
     in property <string> summary;
+    in property <string> heading: "Xenia settings";
+    in property <string> lead;
+    in property <[string]> tab-names: ["Graphics", "Display", "Audio", "Input", "System"];
+    // Advanced settings: every other Xenia option (Y toggles).
+    in property <bool> advanced;
     callback tab-clicked(int);
     callback row-clicked(int);
     callback reset();
+    callback advanced-toggled();
 
     private property <length> right-edge: root.width - 56px * root.s;
     private property <PatchEntry> focused-row: root.rows[Math.max(0, root.focus-index)];
@@ -1161,13 +1175,14 @@ component XeniaSettingsPage inherits Rectangle {
             letter-spacing: 2px * root.s;
         }
         Text {
-            text: "Xenia settings";
+            text: root.heading;
             color: nxe-theme.text-primary;
             font-size: 44px * root.s;
             font-weight: 300;
+            overflow: elide;
         }
         Text {
-            text: "Defaults for every game. A game's own settings win. Changes apply the next time a game starts.";
+            text: root.lead;
             color: nxe-theme.text-secondary;
             font-size: 15px * root.s;
             overflow: elide;
@@ -1182,7 +1197,7 @@ component XeniaSettingsPage inherits Rectangle {
     PageTabs {
         x: 56px * root.s;
         y: 236px * root.s;
-        names: ["Graphics", "Display", "Audio", "Input", "System"];
+        names: root.tab-names;
         tab: root.tab;
         s: root.s;
         controller: root.controller;
@@ -1200,7 +1215,7 @@ component XeniaSettingsPage inherits Rectangle {
         x: 56px * root.s;
         y: 296px * root.s;
         width: root.right-edge - self.x;
-        height: Math.max(0px, root.height - self.y - 150px * root.s);
+        height: Math.max(0px, root.height - self.y - 176px * root.s);
         rows: root.rows;
         kind: 0;
         cols: 2;
@@ -1213,9 +1228,9 @@ component XeniaSettingsPage inherits Rectangle {
     // Help for the focused setting.
     if root.focus-index >= 0 && root.rows.length > 0: Rectangle {
         x: 56px * root.s;
-        y: root.height - 132px * root.s;
+        y: root.height - 158px * root.s;
         width: root.right-edge - self.x;
-        height: 70px * root.s;
+        height: 96px * root.s;
         border-radius: 10px * root.s;
         background: nxe-theme.tile-bg;
         border-width: 1px;
@@ -1233,9 +1248,12 @@ component XeniaSettingsPage inherits Rectangle {
                 overflow: elide;
             }
             Text {
+                // Xenia's own descriptions can run long: three lines.
                 text: root.focused-row.detail;
                 color: nxe-theme.text-secondary;
                 font-size: 13px * root.s;
+                height: 52px * root.s;
+                wrap: word-wrap;
                 overflow: elide;
             }
         }
@@ -1250,6 +1268,13 @@ component XeniaSettingsPage inherits Rectangle {
         spacing: 22px * root.s;
         FooterHint { scale: root.s; key-label: root.controller ? "A" : "Enter"; label: "Change"; }
         FooterHint { scale: root.s; key-label: "X"; label: "Default"; interactive: true; clicked => { root.reset(); } }
+        FooterHint {
+            scale: root.s;
+            key-label: "Y";
+            label: root.advanced ? "Advanced settings: On" : "Advanced settings: Off";
+            interactive: true;
+            clicked => { root.advanced-toggled(); }
+        }
         FooterHint { scale: root.s; key-label: root.controller ? "LB RB" : "Tab"; label: "Categories"; }
         FooterHint { scale: root.s; key-label: root.controller ? "B" : "Esc"; label: "Back"; }
     }
@@ -1368,6 +1393,14 @@ export component AppWindow inherits Window {
     in-out property <string> profile-message: "";
     private property <bool> profile-entry: false;
     callback profile-submit();
+    // Value entry for a Xenia option that takes a typed value (number,
+    // text or path): the on-screen keyboard edits value-text; Rust checks it.
+    in-out property <bool> value-open: false;
+    in property <string> value-title;
+    in-out property <string> value-text;
+    in property <string> value-message;
+    private property <bool> value-entry: false;
+    callback value-submit();
     callback extra-setting-activated(int);
     in-out property <bool> guide-open: false;
     in-out property <int> guide-focus: 0;
@@ -1377,6 +1410,11 @@ export component AppWindow inherits Window {
     // restoring saves); Rust sets the question and an optional detail line.
     in-out property <string> exit-title: "Exit Xenia360?";
     in-out property <string> exit-detail: "";
+    // Button labels ("Update" / "Later" for the update prompt).
+    in-out property <string> exit-yes-label: "Yes";
+    in-out property <string> exit-no-label: "No";
+    // Settings › Update Xenia360: this version and what the update is doing.
+    in property <string> self-update: "";
     callback exit-decided(bool);
     callback guide-requested();
     callback guide-activated(int);
@@ -1424,6 +1462,12 @@ export component AppWindow inherits Window {
     in property <string> xs-count: "All default";
     in property <string> xs-summary;
     in property <string> xs-build: "XENIA CANARY";
+    // "Xenia settings", or the game's title when the page edits one game.
+    in property <string> xs-heading: "Xenia settings";
+    in property <string> xs-lead;
+    in property <[string]> xs-tab-names: ["Graphics", "Display", "Audio", "Input", "System"];
+    in property <bool> xs-advanced;
+    callback xs-advanced-toggled();
     // Settings › Steam shortcut: Add / In Steam / Steam not found.
     in property <string> steam-status: "Add";
     callback xs-tab-clicked(int);
@@ -1654,12 +1698,21 @@ export component AppWindow inherits Window {
         root.kb-focus = root.search-open ? 0 : -1;
         if root.search-open {
             root.profile-entry = false;
+            root.value-entry = false;
         }
     }
     changed profile-open => {
         root.kb-focus = root.profile-open ? 10 : -1;
         if root.profile-open {
             root.profile-entry = true;
+            root.value-entry = false;
+        }
+    }
+    changed value-open => {
+        root.kb-focus = root.value-open ? 0 : -1;
+        if root.value-open {
+            root.value-entry = true;
+            root.profile-entry = false;
         }
     }
 
@@ -1683,7 +1736,7 @@ export component AppWindow inherits Window {
     private property <float> exit-progress: root.exit-open ? 1 : 0;
     animate exit-progress { duration: 145ms; easing: ease-out; }
 
-    private property <float> search-progress: root.search-open || root.profile-open ? 1 : 0;
+    private property <float> search-progress: root.search-open || root.profile-open || root.value-open ? 1 : 0;
     animate search-progress { duration: 160ms; easing: ease-out; }
 
     private property <length> grid-pitch-x: 208px * root.design-scale;
@@ -1941,7 +1994,17 @@ export component AppWindow inherits Window {
                             colorize: nxe-theme.text-primary;
                         }
                         // Pure state change (never a window-level close).
-                        crumb-back := TouchArea { clicked => { root.details-open = false; root.xs-open = false; } }
+                        // Over a game page, back closes the settings page first.
+                        crumb-back := TouchArea {
+                            clicked => {
+                                if root.xs-open && root.details-open {
+                                    root.xs-open = false;
+                                } else {
+                                    root.details-open = false;
+                                    root.xs-open = false;
+                                }
+                            }
+                        }
                     }
                 }
                 Text {
@@ -1958,7 +2021,8 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: root.xs-open ? "Xenia settings" : root.hero-game.title;
+                    text: root.xs-open && root.details-open ? root.hero-game.title + "  ›  Xenia settings"
+                        : root.xs-open ? "Xenia settings" : root.hero-game.title;
                     color: nxe-theme.text-primary;
                     font-size: 15px * root.design-scale;
                     font-weight: 600;
@@ -2237,7 +2301,7 @@ export component AppWindow inherits Window {
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
                                 backup-profile-setting.y, import-profile-setting.y, gamerpic-setting.y,
-                                sounds-setting.y][self.focused-row];
+                                sounds-setting.y, self-update-setting.y][self.focused-row];
                                 let margin = 12px * root.modal-scale;
                                 let below = top + 64px * root.modal-scale + margin - self.height;
                                 let above = top - margin;
@@ -2706,6 +2770,27 @@ export component AppWindow inherits Window {
                                 click-activates: true;
                                 activated => { root.extra-setting-activated(self.row-index); }
                             }
+                            Rectangle {
+                                height: 26px * root.modal-scale;
+                                HorizontalLayout {
+                                    Text {
+                                        text: "XENIA360";
+                                        color: nxe-theme.green-label;
+                                        font-size: 13px * root.modal-scale;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            self-update-setting := OverrideRow {
+                                scale: root.modal-scale;
+                                label: "Update Xenia360";
+                                value: root.self-update;
+                                focused: root.settings-focus == 25;
+                                row-index: 25;
+                                click-activates: true;
+                                activated => { root.extra-setting-activated(self.row-index); }
+                            }
                         }
                         }
                     }
@@ -2773,7 +2858,7 @@ export component AppWindow inherits Window {
     }
 
     // ---- Game page ---------------------------------------------------------
-    if root.details-open && root.section-index != 4 && root.games.length > 0: GamePage {
+    if root.details-open && !root.xs-open && root.section-index != 4 && root.games.length > 0: GamePage {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -2798,7 +2883,7 @@ export component AppWindow inherits Window {
         row-clicked(i) => { root.row-clicked(i); }
     }
 
-    if root.xs-open && root.section-index == 4: XeniaSettingsPage {
+    if root.xs-open: XeniaSettingsPage {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -2810,26 +2895,31 @@ export component AppWindow inherits Window {
         controller: root.native-controller-supported;
         build: root.xs-build;
         summary: root.xs-summary;
+        heading: root.xs-heading;
+        lead: root.xs-lead;
+        tab-names: root.xs-tab-names;
+        advanced: root.xs-advanced;
+        advanced-toggled => { root.xs-advanced-toggled(); }
         tab-clicked(i) => { root.xs-tab-clicked(i); }
         row-clicked(i) => { root.xs-row-clicked(i); }
         reset => { root.xs-reset(); }
     }
 
     // ---- Search overlay ----------------------------------------------------
-    if root.search-open || root.profile-open || root.search-progress > 0: Rectangle {
+    if root.search-open || root.profile-open || root.value-open || root.search-progress > 0: Rectangle {
         background: nxe-theme.bg-deep.with-alpha(root.search-progress * 0.82);
         TouchArea {
-            enabled: root.search-open || root.profile-open;
+            enabled: root.search-open || root.profile-open || root.value-open;
             clicked => { root.search-cancelled(); }
         }
         search-panel := Rectangle {
             private property <float> scale: Math.min(2.6, Math.min(root.width / 760px, root.height / 620px));
             width: 630px * self.scale;
-            height: (root.profile-entry ? 473px : 443px) * self.scale;
+            height: (root.profile-entry || root.value-entry ? 473px : 443px) * self.scale;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2 + (1 - root.search-progress) * 20px * self.scale;
             opacity: root.search-progress;
-            visible: root.search-open || root.profile-open || root.search-progress > 0;
+            visible: root.search-open || root.profile-open || root.value-open || root.search-progress > 0;
             border-radius: 16px * self.scale;
             border-width: 1px;
             border-color: nxe-theme.green-dim;
@@ -2843,14 +2933,15 @@ export component AppWindow inherits Window {
                     height: 26px * search-panel.scale;
                     alignment: space-between;
                     Text {
-                        text: root.profile-entry ? "Create offline Xbox profile" : "Search library";
+                        text: root.value-entry ? root.value-title
+                            : root.profile-entry ? "Create offline Xbox profile" : "Search library";
                         color: nxe-theme.text-primary;
                         font-size: 23px * search-panel.scale;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
                     Text {
-                        text: root.profile-entry ? "B / Esc to cancel" : root.search-query == "" ? "B / Esc to close"
+                        text: root.profile-entry || root.value-entry ? "B / Esc to cancel" : root.search-query == "" ? "B / Esc to close"
                             : root.games.length == 1 ? "1 match" : "\{root.games.length} matches";
                         color: nxe-theme.text-secondary;
                         font-size: 14px * search-panel.scale;
@@ -2866,31 +2957,35 @@ export component AppWindow inherits Window {
                     Text {
                         x: 14px * search-panel.scale;
                         width: parent.width - 28px * search-panel.scale;
-                        text: root.profile-entry
+                        text: root.value-entry ? (root.value-text == "" ? "Value" : root.value-text)
+                            : root.profile-entry
                             ? (root.profile-name == "" ? "Gamertag" : root.profile-name)
                             : (root.search-query == "" ? "Game title or Title ID" : root.search-query);
-                        color: (root.profile-entry ? root.profile-name == "" : root.search-query == "")
+                        color: (root.value-entry ? root.value-text == ""
+                            : root.profile-entry ? root.profile-name == "" : root.search-query == "")
                             ? nxe-theme.text-muted : nxe-theme.text-primary;
                         font-size: 19px * search-panel.scale;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                 }
-                if root.profile-entry: Text {
-                    text: root.profile-message;
+                if root.profile-entry || root.value-entry: Text {
+                    text: root.value-entry ? root.value-message : root.profile-message;
                     height: 18px * search-panel.scale;
                     color: nxe-theme.text-secondary;
                     font-size: 13px * search-panel.scale;
                     overflow: elide;
                 }
                 OnScreenKeyboard {
-                    done-label: root.profile-entry ? "CREATE" : "DONE";
+                    done-label: root.value-entry ? "SET" : root.profile-entry ? "CREATE" : "DONE";
                     height: 272px * search-panel.scale;
                     scale: search-panel.scale;
                     focus-index: root.kb-focus;
                     char-typed(ch) => { root.keyboard-char(ch); }
                     done => {
-                        if root.profile-open {
+                        if root.value-open {
+                            root.value-submit();
+                        } else if root.profile-open {
                             root.profile-submit();
                         } else {
                             root.search-open = false;
@@ -3360,7 +3455,7 @@ export component AppWindow inherits Window {
 
                 HorizontalLayout {
                     spacing: 10px * root.modal-scale;
-                    for label[i] in ["Yes", "No"]: Rectangle {
+                    for label[i] in [root.exit-yes-label, root.exit-no-label]: Rectangle {
                         private property <bool> focused: root.exit-yes-focused == (i == 0);
                         height: 46px * root.modal-scale;
                         min-width: 0px;

@@ -17,6 +17,7 @@ mod controller;
 mod emulator;
 mod library;
 mod sound;
+mod selfupdate;
 mod steam;
 
 fn main() {

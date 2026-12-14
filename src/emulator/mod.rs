@@ -15,6 +15,7 @@
 //! - `close_gracefully` — request that the emulator close its window.
 
 pub mod config;
+pub mod xenia_options;
 pub mod achievements;
 pub mod gamerpic;
 pub mod archive;

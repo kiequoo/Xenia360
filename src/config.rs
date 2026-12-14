@@ -90,6 +90,14 @@ pub struct AppSettings {
     /// win where set. `serde(default)` keeps old settings files loadable.
     #[serde(default)]
     pub global_overrides: String,
+    /// Settings › Xenia settings › Advanced settings: list every Xenia
+    /// option (and a game page row for them), not only the main ones.
+    #[serde(default)]
+    pub xenia_advanced: bool,
+    /// When Xenia360 last looked for a newer version of itself (Unix
+    /// seconds); the automatic check runs at most once a day.
+    #[serde(default)]
+    pub update_checked_at: i64,
     /// Dashboard theme: false = Dark, true = Silver.
     #[serde(default)]
     pub theme_silver: bool,
@@ -127,6 +135,8 @@ impl Default for AppSettings {
             exit_combo: default_exit_combo(),
             sort_mode: SortMode::default(),
             global_overrides: "{}".to_string(),
+            xenia_advanced: false,
+            update_checked_at: 0,
             theme_silver: false,
             ui_sounds: default_ui_sounds(),
             gamerpics: Default::default(),
