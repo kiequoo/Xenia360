@@ -103,8 +103,9 @@ fn apply_deltas(patches: &[u8], win: u32, dest: &mut Vec<u8>) -> Result<(), Stri
     Ok(())
 }
 
-/// The base image with the title update applied.
-pub fn apply(base_xex: &[u8], base_image: &[u8], xexp: &[u8]) -> Result<Vec<u8>, String> {
+/// The base image with the title update applied, and the updated XEX header (its import table and page
+/// descriptors describe the updated code).
+pub fn apply_with_header(base_xex: &[u8], base_image: &[u8], xexp: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     if xexp.get(..4) != Some(b"XEX2") {
         return Err("the title update is not an XEX2 file".into());
     }
@@ -182,13 +183,13 @@ pub fn apply(base_xex: &[u8], base_image: &[u8], xexp: &[u8]) -> Result<Vec<u8>,
     if image.get(..2) != Some(b"MZ") {
         return Err("the patched image is not valid".into());
     }
-    Ok(image)
+    Ok((image, header))
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn rejects_non_xex_updates() {
-        assert!(super::apply(b"", b"", b"not an update").is_err());
+        assert!(super::apply_with_header(b"", b"", b"not an update").is_err());
     }
 }
