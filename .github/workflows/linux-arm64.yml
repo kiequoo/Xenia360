@@ -1,0 +1,112 @@
+name: Linux arm64
+
+on:
+  push:
+    branches: [main]
+    # A tag such as v0.1.3-arm64.1 also publishes a release.
+    tags: ['v*-arm64.*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    name: Build AppImage
+    # Native arm64. 22.04 keeps the glibc floor low, and matches the runner the
+    # bundled emulator is built on.
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype-dev libasound2-dev libudev-dev \
+            librsvg2-bin
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the dashboard
+        run: cargo build --release --locked
+
+      - name: Fetch the pinned emulator
+        run: |
+          . packaging/linux-arm64/emulator.lock
+          curl -fsSL --retry 3 -o emulator.AppImage \
+            "https://github.com/kiequoo/Xendroid-Plus/releases/download/$TAG/XeniaNexus-arm64.AppImage"
+          echo "$SHA256  emulator.AppImage" | sha256sum --check
+          chmod +x emulator.AppImage
+          ./emulator.AppImage --appimage-extract >/dev/null
+
+      - name: Build the AppImage
+        run: |
+          tools="$RUNNER_TEMP/linuxdeploy"
+          mkdir -p "$tools"
+          base=https://github.com/linuxdeploy
+          curl -fsSL --retry 3 -o "$tools/linuxdeploy" \
+            "$base/linuxdeploy/releases/download/continuous/linuxdeploy-aarch64.AppImage"
+          curl -fsSL --retry 3 -o "$tools/linuxdeploy-plugin-appimage" \
+            "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-aarch64.AppImage"
+          chmod +x "$tools"/*
+          export PATH="$tools:$PATH"
+
+          # The emulator and its libraries, as they were released.
+          APPDIR=AppDir
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib"
+          cp -a squashfs-root/usr/bin/. "$APPDIR/usr/bin/"
+          cp -a squashfs-root/usr/lib/. "$APPDIR/usr/lib/"
+
+          rsvg-convert -w 256 -h 256 ui/assets/app-icon.svg -o "$RUNNER_TEMP/xenia360.png"
+          linuxdeploy --appdir "$APPDIR" \
+            --executable target/release/xenia360 \
+            --desktop-file packaging/linux-arm64/xenia360.desktop \
+            --icon-file "$RUNNER_TEMP/xenia360.png"
+
+          # linuxdeploy makes AppRun a symlink to the binary. Remove it first, or
+          # cp follows it and overwrites the dashboard with the script.
+          rm -f "$APPDIR/AppRun"
+          cp packaging/linux-arm64/AppRun "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          for binary in xenia360 xenia_edge; do
+            file "$APPDIR/usr/bin/$binary" | grep -q 'ELF.*aarch64' \
+              || { echo "::error::usr/bin/$binary is not an aarch64 binary"; exit 1; }
+          done
+
+          ARCH=aarch64 linuxdeploy-plugin-appimage --appdir "$APPDIR"
+          mv ./*aarch64.AppImage Xenia360-arm64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xenia360-linux-arm64
+          path: Xenia360-arm64.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: appimage
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xenia360-linux-arm64
+      - name: Name the bundled emulator
+        run: |
+          . packaging/linux-arm64/emulator.lock
+          echo "Bundles the emulator from [Xenia Nexus $TAG](https://github.com/kiequoo/Xendroid-Plus/releases/tag/$TAG), where its source is (AGPL-3.0; Xenia parts BSD-3-Clause)." > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Xenia360-arm64.AppImage
+          body_path: notes.md
+          fail_on_unmatched_files: true

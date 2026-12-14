@@ -1,0 +1,27 @@
+#!/bin/sh
+# Xenia360 arm64 AppImage entry point.
+#   No argument    -> the Xenia360 dashboard.
+#   File argument  -> straight to the bundled emulator (for Steam shortcuts).
+set -e
+SELF_DIR="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$SELF_DIR}"
+
+# Render untiled on Turnip, as Xendroid does on Android (turnip_debug="sysmem").
+# With tiled rendering the Adreno 830 hangs ("Graphics device lost"). Only set
+# if unset, so it can be overridden without a rebuild.
+: "${TU_DEBUG:=sysmem}"
+export TU_DEBUG
+
+# The dashboard scales itself to the window. A handheld reports a small, dense
+# screen, which would scale it a second time (about 2.9x on the Odin 3) until the
+# layout overlaps.
+: "${SLINT_SCALE_FACTOR:=1}"
+export SLINT_SCALE_FACTOR
+
+# The dashboard uses the bundled emulator and never downloads one.
+export XENIA360_BUNDLED_EMULATOR="$APPDIR/usr/bin/xenia_edge"
+
+if [ -n "${1:-}" ] && [ -e "$1" ]; then
+    exec "$XENIA360_BUNDLED_EMULATOR" "$@"
+fi
+exec "$APPDIR/usr/bin/xenia360" "$@"

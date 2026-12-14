@@ -74,6 +74,29 @@ emulator is downloaded from its official release page when you ask for it.
 | ![Patches](https://xenia-360.github.io/screenshots/patches.webp) | ![Xenia settings](https://xenia-360.github.io/screenshots/xsettings.webp) |
 | ![The guide](https://xenia-360.github.io/screenshots/guide.webp) | ![Gamer pictures](https://xenia-360.github.io/screenshots/gamerpic.webp) |
 
+## arm64 build (this fork)
+
+This fork adds `Xenia360-arm64.AppImage` for arm64 Linux handhelds, tested on an AYN Odin 3
+running Armada OS. Get it from [this fork's releases](https://github.com/kiequoo/Xenia360/releases).
+
+It bundles the emulator from [Xenia Nexus](https://github.com/kiequoo/Xendroid-Plus)
+(AGPL-3.0; Xenia parts BSD-3-Clause), so there is nothing to download on first start. Changes from
+upstream Xenia360:
+
+- The bundled emulator is pinned, and settings it doesn't have are hidden.
+- Files and folders can be browsed with the controller.
+- XBLA packages named `.xex` are listed.
+- The dashboard isn't scaled twice on a small, dense screen.
+
+A file argument starts the emulator directly, so a Steam shortcut can run one game:
+`Xenia360-arm64.AppImage /path/to/game.xex`. HD art from TheGamesDB is disabled in this build.
+
+**Updating the emulator:** put the new release tag and the AppImage's sha256 in
+`packaging/linux-arm64/emulator.lock`.
+
+**Updating from upstream:** `git fetch upstream && git merge upstream/main`. Don't use GitHub's
+"Sync fork" button.
+
 ## Download and install
 
 Get the latest version from the [Releases page](https://github.com/xenia-360/Xenia360/releases/latest).

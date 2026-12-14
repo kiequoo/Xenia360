@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Xenia360
+Comment=Xbox 360 dashboard for the Xenia emulator
+Exec=xenia360
+Icon=xenia360
+Terminal=false
+Categories=Game;Emulator;
