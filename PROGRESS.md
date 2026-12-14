@@ -2,19 +2,6 @@
 
 > Newest entries first. Every agent session must append here.
 
-## 2026-12-14 — 0.1.4: `--dump-image` for the Patch Studio
-
-- `xenia360 --dump-image <game> <out> [--title-update <package|default.xexp>]`
-  (src/cli.rs) writes a game's decrypted code image (+ `<out>.xex`) and
-  exits before any window opens. Output verified byte-identical to the
-  scratch tutool images for Dead Space 2 (base and TU1).
-- Title updates: src/library/titleupdate.rs (port of tutool, errors instead
-  of panics, key check rejects updates for another version). lzxd is now
-  vendored (vendor/lzxd: 0.2.7 + preload/decompress_stream, additive only).
-- The xenia360-patches repo has Patch Studio (tools/studio.py, PySide6) that
-  uses this. The module hash can't be computed from the file (Xenia hashes
-  code after load-time rewrites), so the Studio reads it from xenia.log.
-
 ## 2026-12-13 — DS2: credits, nodes, items, DOF, bloom (testing); FOV in progress
 
 - Corrected 120 FPS advice: the Canary game-patches README says >60 FPS needs
