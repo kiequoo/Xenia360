@@ -41,7 +41,7 @@ jobs:
         run: |
           . packaging/linux-arm64/emulator.lock
           curl -fsSL --retry 3 -o emulator.AppImage \
-            "https://github.com/kiequoo/Xendroid-Plus/releases/download/$TAG/XeniaNexus-arm64.AppImage"
+            "https://github.com/kiequoo/Xenia-Nexus/releases/download/$TAG/XeniaNexus-arm64.AppImage"
           echo "$SHA256  emulator.AppImage" | sha256sum --check
           chmod +x emulator.AppImage
           ./emulator.AppImage --appimage-extract >/dev/null
@@ -104,7 +104,7 @@ jobs:
       - name: Name the bundled emulator
         run: |
           . packaging/linux-arm64/emulator.lock
-          echo "Bundles the emulator from [Xenia Nexus $TAG](https://github.com/kiequoo/Xendroid-Plus/releases/tag/$TAG), where its source is (AGPL-3.0; Xenia parts BSD-3-Clause)." > notes.md
+          echo "Bundles the emulator from [Xenia Nexus $TAG](https://github.com/kiequoo/Xenia-Nexus/releases/tag/$TAG), where its source is (AGPL-3.0; Xenia parts BSD-3-Clause)." > notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: Xenia360-arm64.AppImage
