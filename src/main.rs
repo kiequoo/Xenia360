@@ -12,6 +12,7 @@
 slint::include_modules!();
 
 mod app;
+mod cli;
 mod config;
 mod controller;
 mod emulator;
@@ -20,6 +21,11 @@ mod sound;
 mod steam;
 
 fn main() {
+    // Command-line tools (e.g. --dump-image for the Patch Studio) exit here.
+    if let Some(code) = cli::run_from_args() {
+        std::process::exit(code);
+    }
+
     // Multi-threaded runtime for all background work. Held for the lifetime
     // of the app; `app::run` blocks in the Slint event loop until the window
     // closes.

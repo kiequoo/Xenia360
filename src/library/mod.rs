@@ -7,4 +7,5 @@ pub mod titleid;
 pub mod gamefile;
 pub mod gameinfo;
 pub mod xboxunity;
+pub mod titleupdate;
 pub mod xex;
