@@ -2199,18 +2199,18 @@ export component AppWindow inherits Window {
 
                 // ---- Empty library state ------------------------------------
                 if root.games.length == 0 && root.section-index != 4: Rectangle {
-                    height: 200px;
-                    y: parent.height * 0.5 - 100px;
+                    height: 200px * root.design-scale;
+                    y: parent.height * 0.5 - 100px * root.design-scale;
                     VerticalLayout {
                         alignment: center;
-                        spacing: 10px;
+                        spacing: 10px * root.design-scale;
                         Text {
                             text: root.search-query != "" ? "No matching games"
                                 : root.section-index == 2 ? "No favorites yet"
                                 : root.section-index == 3 ? "No recently played games"
                                 : "No games found yet";
                             color: nxe-theme.text-secondary;
-                            font-size: 24px;
+                            font-size: 24px * root.design-scale;
                             horizontal-alignment: center;
                         }
                         Text {
@@ -2219,7 +2219,7 @@ export component AppWindow inherits Window {
                                 : root.section-index == 3 ? "Games appear here after you launch them."
                                 : "Add a library folder in Settings.";
                             color: nxe-theme.text-muted;
-                            font-size: 16px;
+                            font-size: 16px * root.design-scale;
                             horizontal-alignment: center;
                         }
                     }
