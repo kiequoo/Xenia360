@@ -12,6 +12,7 @@
 slint::include_modules!();
 
 mod app;
+mod browser;
 mod config;
 mod controller;
 mod emulator;

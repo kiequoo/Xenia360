@@ -1,0 +1,146 @@
+// The in-app file and folder browser (src/browser.rs): a full page in the
+// style of the Xenia settings page.
+
+import { nxe-theme } from "theme.slint";
+import { FooterHint, GuideIcon } from "console.slint";
+
+export struct BrowserRow {
+    label: string,
+    // 0 "use this folder", 1 folder or drive, 2 file.
+    kind: int,
+}
+
+global BrowserIcons {
+    out property <string> use-folder: "M 5 12 L 10 17 L 19 7";
+    out property <string> folder: "M 3 6 L 9 6 L 11 8 L 21 8 L 21 19 L 3 19 Z";
+    out property <string> file: "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8";
+}
+
+export component FileBrowser inherits Rectangle {
+    in property <string> title;
+    in property <string> path;
+    in property <[BrowserRow]> rows;
+    in property <int> focus-index;
+    in property <float> s: 1;
+    in property <bool> controller;
+    callback row-clicked(int);
+    callback dismissed();
+
+    private property <length> right-edge: root.width - 56px * root.s;
+    private property <length> pitch: 60px * root.s;
+
+    background: nxe-theme.bg-deep;
+    TouchArea {}
+
+    VerticalLayout {
+        x: 56px * root.s;
+        y: 96px * root.s;
+        width: root.right-edge - self.x;
+        height: self.preferred-height;
+        spacing: 8px * root.s;
+        alignment: start;
+        Text {
+            text: "BROWSE";
+            color: nxe-theme.green-label;
+            font-size: 11px * root.s;
+            font-weight: 700;
+            letter-spacing: 2px * root.s;
+        }
+        Text {
+            text: root.title;
+            color: nxe-theme.text-primary;
+            font-size: 44px * root.s;
+            font-weight: 300;
+        }
+        Text {
+            text: root.path == "" ? "Choose where to look" : root.path;
+            color: nxe-theme.text-secondary;
+            font-size: 15px * root.s;
+            overflow: elide;
+        }
+    }
+
+    Rectangle {
+        x: 56px * root.s;
+        y: 214px * root.s;
+        width: root.right-edge - self.x;
+        height: 1px;
+        background: nxe-theme.divider;
+    }
+
+    list := Flickable {
+        x: 56px * root.s;
+        y: 232px * root.s;
+        width: root.right-edge - self.x;
+        height: Math.max(0px, root.height - self.y - 76px * root.s);
+        content-width: self.width;
+        content-height: root.rows.length * root.pitch;
+        property <int> focused: root.focus-index;
+        // Keep the focused row on screen.
+        function follow() {
+            let top = self.focused * root.pitch;
+            let offset = Math.max(top + root.pitch - self.height, Math.min(top, -self.content-y));
+            self.content-y = -Math.max(0px, Math.min(offset, self.content-height - self.height));
+        }
+        changed focused => { self.follow(); }
+        changed content-height => { self.follow(); }
+
+        for row[i] in root.rows: Rectangle {
+            private property <bool> picked: root.focus-index == i;
+            y: i * root.pitch;
+            width: list.width;
+            height: 52px * root.s;
+            border-radius: 8px * root.s;
+            background: self.picked ? nxe-theme.bg-panel-strong : nxe-theme.bg-panel;
+            border-width: self.picked ? 1px : 0px;
+            border-color: nxe-theme.green;
+            animate border-width { duration: 120ms; }
+            GuideIcon {
+                x: 18px * root.s;
+                y: (parent.height - self.height) / 2;
+                scale: root.s;
+                icon: row.kind == 0 ? BrowserIcons.use-folder : row.kind == 1 ? BrowserIcons.folder : BrowserIcons.file;
+                tint: row.kind == 0 || parent.picked ? nxe-theme.green-bright : nxe-theme.text-muted;
+            }
+            Text {
+                x: 52px * root.s;
+                width: parent.width - self.x - 16px * root.s;
+                height: parent.height;
+                text: row.label;
+                color: row.kind == 0 ? nxe-theme.green-bright : parent.picked ? nxe-theme.text-primary : nxe-theme.text-secondary;
+                font-size: 15px * root.s;
+                font-weight: row.kind == 0 ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                clicked => { root.row-clicked(i); }
+            }
+        }
+    }
+
+    if root.rows.length == 0: Text {
+        x: 56px * root.s;
+        y: 248px * root.s;
+        text: "Nothing to pick in this folder";
+        color: nxe-theme.text-muted;
+        font-size: 15px * root.s;
+    }
+
+    HorizontalLayout {
+        x: root.right-edge - self.width;
+        y: root.height - 22px * root.s - self.height;
+        width: self.preferred-width;
+        height: 22px * root.s;
+        spacing: 22px * root.s;
+        FooterHint { scale: root.s; key-label: root.controller ? "A" : "Enter"; label: "Select"; }
+        FooterHint { scale: root.s; key-label: root.controller ? "B" : "Esc"; label: "Up"; }
+        FooterHint {
+            scale: root.s;
+            key-label: "BACK";
+            label: "Cancel";
+            interactive: true;
+            clicked => { root.dismissed(); }
+        }
+    }
+}

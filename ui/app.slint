@@ -13,6 +13,8 @@
 //    trig); `length / length` → float; NO `%` modulo operator → Math.mod
 //  - number→string conversions happen on the Rust side (playtime-text)
 
+import { FileBrowser, BrowserRow } from "browser.slint";
+export { BrowserRow }
 import { nxe-theme } from "theme.slint";
 import { BrowseTouchArea, ButtonGlyph, FooterHint, PillButton, HeroTile, Toast, GuideIcon, Icons, BootSplash } from "console.slint";
 import "fonts/OpenSans-Light.ttf";
@@ -1493,6 +1495,14 @@ export component AppWindow inherits Window {
     in property <string> gamerpic-name: "None";
     /// Gamer picture picker: gallery images and names; the last tile
     /// (index = gallery length) is "Your own picture".
+    in-out property <bool> browser-open: false;
+    in-out property <string> browser-title;
+    /// Empty on the list of starting places.
+    in-out property <string> browser-path;
+    in-out property <[BrowserRow]> browser-rows;
+    in-out property <int> browser-focus: 0;
+    callback browser-activated(int);
+    callback browser-dismissed();
     in-out property <bool> gp-open: false;
     in-out property <int> gp-focus: 0;
     in property <[image]> gp-pictures;
@@ -3331,6 +3341,22 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.browser-open: FileBrowser {
+        width: root.width;
+        height: root.height;
+        title: root.browser-title;
+        path: root.browser-path;
+        rows: root.browser-rows;
+        focus-index: root.browser-focus;
+        s: root.design-scale;
+        controller: root.native-controller-supported;
+        row-clicked(i) => {
+            root.browser-focus = i;
+            root.browser-activated(i);
+        }
+        dismissed => { root.browser-dismissed(); }
     }
 
     if root.exit-open || root.exit-progress > 0: Rectangle {

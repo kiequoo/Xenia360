@@ -15,17 +15,18 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use slint::{ComponentHandle, Model, Weak};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::config::{app_data_dir, AppSettings, InstalledBuild, SortMode};
 use crate::controller::{self, ControllerEvent};
 use crate::emulator;
 use crate::emulator::download::Build;
+use crate::browser::{self, Want};
 use crate::library::cache::{Cache, GameRow};
 use crate::library::metadata::{self, GameMetadata, MetadataProvider};
 use crate::library::{self, scanner, xboxunity};
 use crate::sound::Sfx;
-use crate::{AchievementEntry, AppWindow, GameEntry, HomeShelf, HomeTile, PatchEntry, ViewMode};
+use crate::{AchievementEntry, AppWindow, BrowserRow, GameEntry, HomeShelf, HomeTile, PatchEntry, ViewMode};
 // The `nxe-theme` global (ui/theme.slint), re-exported by ui/app.slint.
 use crate::nxe_theme as NxeTheme;
 
@@ -83,6 +84,8 @@ struct UiState {
     /// The profile whose gamer picture the header shows: XUID and folder
     /// (found with the gamerscore; None when there is no profile).
     gamerpic_profile: Option<(String, PathBuf)>,
+    /// The open file browser and what to do with its choice.
+    path_pick: Option<(browser::Browser, PathChosen)>,
     /// The game-page action waiting on the Yes/No prompt (None = the prompt
     /// is asking to exit the dashboard).
     pending_confirm: Option<Confirm>,
@@ -212,6 +215,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         tu_lookups: HashMap::new(),
         tu_download: None,
         gamerpic_profile: None,
+        path_pick: None,
         pending_confirm: None,
         combo_mask: Arc::new(AtomicU16::new(0)),
         providers: Arc::new(metadata::default_providers()),
@@ -401,6 +405,8 @@ struct NavState {
     section: i32,
     /// Tabs and focus indices of every page.
     focus: [i32; 13],
+    /// File browser row and path length, so moving in it makes a sound.
+    browser: [i32; 2],
 }
 
 impl NavState {
@@ -412,7 +418,7 @@ impl NavState {
             keyboard: ui.get_search_open() || ui.get_profile_open(),
             details: ui.get_details_open(),
             xs: ui.get_xs_open(),
-            picker: ui.get_gp_open(),
+            picker: ui.get_gp_open() || ui.get_browser_open(),
             section: ui.get_section_index(),
             focus: [
                 ui.get_exit_yes_focused() as i32,
@@ -429,6 +435,7 @@ impl NavState {
                 ui.get_home_item(),
                 ui.get_gp_focus(),
             ],
+            browser: [ui.get_browser_focus(), ui.get_browser_path().len() as i32],
         }
     }
 
@@ -523,6 +530,23 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
             }
             ControllerEvent::A => answer_exit(ui, state, ui.get_exit_yes_focused()),
             ControllerEvent::B | ControllerEvent::Back => answer_exit(ui, state, false),
+            _ => {}
+        }
+        return;
+    }
+
+    if ui.get_browser_open() {
+        let len = ui.get_browser_rows().row_count() as i32;
+        let focus = ui.get_browser_focus();
+        let step = |delta: i32| ui.set_browser_focus((focus + delta).clamp(0, (len - 1).max(0)));
+        match ev {
+            ControllerEvent::Up => ui.set_browser_focus((focus - 1).rem_euclid(len.max(1))),
+            ControllerEvent::Down => ui.set_browser_focus((focus + 1).rem_euclid(len.max(1))),
+            ControllerEvent::LeftShoulder | ControllerEvent::Left => step(-8),
+            ControllerEvent::RightShoulder | ControllerEvent::Right => step(8),
+            ControllerEvent::A => activate_browser_row(ui, state, focus),
+            ControllerEvent::B => browser_back(ui, state),
+            ControllerEvent::Back => close_browser(ui, state),
             _ => {}
         }
         return;
@@ -2252,12 +2276,8 @@ fn content_activate(ui: &AppWindow, state: &Shared, index: i32) {
         }
         ContentView::Found(found) => install_content(ui, state, found.path),
         ContentView::Browse => {
-            let weak = ui.as_weak();
-            let state = Arc::clone(state);
-            let rt = state.lock().unwrap().rt.clone();
-            rt.spawn_blocking(move || {
-                let Some(file) = rfd::FileDialog::new().pick_file() else { return };
-                let _ = weak.upgrade_in_event_loop(move |ui| install_content(&ui, &state, file));
+            pick_path(ui, state, "Choose a file to install", Want::File(&[]), |ui, state, file| {
+                install_content(ui, state, file);
             });
         }
     }
@@ -2514,21 +2534,14 @@ fn choose_gamerpic(ui: &AppWindow, state: &Shared, index: i32) {
         return;
     };
     let gallery = usize::try_from(index).ok().filter(|&i| i < emulator::gamerpic::GALLERY.len());
+    let apply = move |ui: &AppWindow, state: &Shared, path: Option<PathBuf>| {
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     rt.spawn_blocking(move || {
-        let picture = match gallery {
-            Some(i) => emulator::gamerpic::gallery(i).ok_or_else(|| "the picture could not be read".to_string()),
-            None => {
-                let Some(path) = rfd::FileDialog::new()
-                    .set_title("Choose a gamer picture")
-                    .add_filter("Pictures", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
-                    .pick_file()
-                else {
-                    return;
-                };
-                emulator::gamerpic::from_file(&path)
-            }
+        let picture = match (gallery, path) {
+            (Some(i), _) => emulator::gamerpic::gallery(i).ok_or_else(|| "the picture could not be read".to_string()),
+            (None, Some(path)) => emulator::gamerpic::from_file(&path),
+            (None, None) => return,
         };
         let result = picture.and_then(|img| {
             emulator::gamerpic::set(&dir, &xuid, &img, &app_data_dir(), ours.as_deref()).map(|sha1| (sha1, img))
@@ -2558,6 +2571,17 @@ fn choose_gamerpic(ui: &AppWindow, state: &Shared, index: i32) {
             }
         });
     });
+    };
+    match gallery {
+        Some(_) => apply(ui, state, None),
+        None => pick_path(
+            ui,
+            state,
+            "Choose a gamer picture",
+            Want::File(&["png", "jpg", "jpeg", "bmp", "gif", "webp"]),
+            move |ui, state, path| apply(ui, state, Some(path)),
+        ),
+    }
 }
 
 /// "11 Dec 2026" in local time.
@@ -2993,16 +3017,17 @@ fn export_saves(ui: &AppWindow, state: &Shared, row: GameRow) {
     let Ok(root) = root else { return };
     let Some(tid) = row_title_id(&row) else { return };
     let title = row.title.clone().unwrap_or_else(|| tid.clone());
-    let weak = ui.as_weak();
-    rt.spawn_blocking(move || {
-        let Some(folder) = rfd::FileDialog::new().set_title("Export saves to").pick_folder() else { return };
-        let dest = emulator::archive::free_path(&folder, &emulator::archive::export_name(&title, "saves", today()));
-        let result = emulator::archive::export_saves(&root, &tid, &dest);
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_status_message(match result {
-                Ok(info) => format!("Saves exported to {name} ({} files)", info.files).into(),
-                Err(e) => format!("Could not export saves: {e}").into(),
+    pick_path(ui, state, "Export saves to", Want::Folder, move |ui, _, folder| {
+        let weak = ui.as_weak();
+        rt.spawn_blocking(move || {
+            let dest = emulator::archive::free_path(&folder, &emulator::archive::export_name(&title, "saves", today()));
+            let result = emulator::archive::export_saves(&root, &tid, &dest);
+            let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_status_message(match result {
+                    Ok(info) => format!("Saves exported to {name} ({} files)", info.files).into(),
+                    Err(e) => format!("Could not export saves: {e}").into(),
+                });
             });
         });
     });
@@ -3013,29 +3038,27 @@ fn pick_saves_import(ui: &AppWindow, state: &Shared, row: GameRow) {
     let rt = state.lock().unwrap().rt.clone();
     let Some(tid) = row_title_id(&row) else { return };
     let title = row.title.clone().unwrap_or_else(|| tid.clone());
-    let weak = ui.as_weak();
-    let state = Arc::clone(state);
-    rt.spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new().set_title("Import saves").add_filter("Zip archive", &["zip"]).pick_file()
-        else {
-            return;
-        };
-        let checked = emulator::archive::inspect_saves(&path, &tid);
-        let _ = weak.upgrade_in_event_loop(move |ui| match checked {
-            Ok(info) => {
-                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                ask_confirm(
-                    &ui,
-                    &state,
-                    format!("Import saves for {title}?"),
-                    format!(
-                        "{} files from {file} replace this game's saves. The current ones are backed up first, so you can restore them.",
-                        info.files
-                    ),
-                    Confirm::ImportSaves { title_id: tid, path },
-                );
-            }
-            Err(e) => ui.set_status_message(format!("Could not import saves: {e}").into()),
+    pick_path(ui, state, "Import saves", Want::File(&["zip"]), move |ui, state, path| {
+        let weak = ui.as_weak();
+        let state = Arc::clone(state);
+        rt.spawn_blocking(move || {
+            let checked = emulator::archive::inspect_saves(&path, &tid);
+            let _ = weak.upgrade_in_event_loop(move |ui| match checked {
+                Ok(info) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    ask_confirm(
+                        &ui,
+                        &state,
+                        format!("Import saves for {title}?"),
+                        format!(
+                            "{} files from {file} replace this game's saves. The current ones are backed up first, so you can restore them.",
+                            info.files
+                        ),
+                        Confirm::ImportSaves { title_id: tid, path },
+                    );
+                }
+                Err(e) => ui.set_status_message(format!("Could not import saves: {e}").into()),
+            });
         });
     });
 }
@@ -3050,6 +3073,8 @@ fn export_profile(ui: &AppWindow, state: &Shared) {
         (achievement_source(&st, st.settings.active_build), st.rt.clone())
     };
     let weak = ui.as_weak();
+    let state = Arc::clone(state);
+    let rt_export = rt.clone();
     rt.spawn_blocking(move || {
         let found = source.and_then(|(root, preferred)| {
             let dir = emulator::achievements::find_profile(&root, preferred.as_deref())?;
@@ -3063,14 +3088,20 @@ fn export_profile(ui: &AppWindow, state: &Shared) {
             });
             return;
         };
-        let Some(folder) = rfd::FileDialog::new().set_title("Back up profile to").pick_folder() else { return };
-        let dest = emulator::archive::free_path(&folder, &emulator::archive::export_name(&gamertag, "profile", today()));
-        let result = emulator::archive::export_profile(&root, &xuid, &dest);
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_status_message(match result {
-                Ok(info) => format!("{gamertag} backed up to {name} ({} files)", info.files).into(),
-                Err(e) => format!("Could not back up the profile: {e}").into(),
+            pick_path(&ui, &state, "Back up profile to", Want::Folder, move |ui, _, folder| {
+                let weak = ui.as_weak();
+                rt_export.spawn_blocking(move || {
+                    let dest = emulator::archive::free_path(&folder, &emulator::archive::export_name(&gamertag, "profile", today()));
+                    let result = emulator::archive::export_profile(&root, &xuid, &dest);
+                    let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_status_message(match result {
+                            Ok(info) => format!("{gamertag} backed up to {name} ({} files)", info.files).into(),
+                            Err(e) => format!("Could not back up the profile: {e}").into(),
+                        });
+                    });
+                });
             });
         });
     });
@@ -3092,30 +3123,28 @@ fn pick_profile_import(ui: &AppWindow, state: &Shared) {
             return;
         }
     };
-    let weak = ui.as_weak();
-    let state = Arc::clone(state);
-    rt.spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new().set_title("Import profile").add_filter("Zip archive", &["zip"]).pick_file()
-        else {
-            return;
-        };
-        let checked = emulator::archive::inspect_profile(&path);
-        let _ = weak.upgrade_in_event_loop(move |ui| match checked {
-            Ok(profile) if root.join(&profile.xuid).exists() => {
-                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                ask_confirm(
-                    &ui,
-                    &state,
-                    format!("Replace {}?", profile.gamertag),
-                    format!(
-                        "{} is already on this PC. Its current files are copied to Xenia360's backups, then replaced by the ones in {file}.",
-                        profile.gamertag
-                    ),
-                    Confirm::ReplaceProfile(path),
-                );
-            }
-            Ok(_) => import_profile_run(&ui, &state, path, false),
-            Err(e) => ui.set_status_message(format!("Could not import the profile: {e}").into()),
+    pick_path(ui, state, "Import profile", Want::File(&["zip"]), move |ui, state, path| {
+        let weak = ui.as_weak();
+        let state = Arc::clone(state);
+        rt.spawn_blocking(move || {
+            let checked = emulator::archive::inspect_profile(&path);
+            let _ = weak.upgrade_in_event_loop(move |ui| match checked {
+                Ok(profile) if root.join(&profile.xuid).exists() => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    ask_confirm(
+                        &ui,
+                        &state,
+                        format!("Replace {}?", profile.gamertag),
+                        format!(
+                            "{} is already on this PC. Its current files are copied to Xenia360's backups, then replaced by the ones in {file}.",
+                            profile.gamertag
+                        ),
+                        Confirm::ReplaceProfile(path),
+                    );
+                }
+                Ok(_) => import_profile_run(&ui, &state, path, false),
+                Err(e) => ui.set_status_message(format!("Could not import the profile: {e}").into()),
+            });
         });
     });
 }
@@ -4785,31 +4814,92 @@ fn do_toggle_favorite(ui: &AppWindow, state: &Shared, view_index: i32) {
 /// Settings row 1: pick a library folder (native dialog via Tokio blocking
 /// pool — rfd dialogs block the calling thread).
 fn action_add_library_folder(state: &Shared, weak: &Weak<AppWindow>) {
-    let last = state.lock().unwrap().settings.library_dirs.last().cloned();
-    let weak2 = weak.clone();
-    let state2 = Arc::clone(state);
-    let rt = state.lock().unwrap().rt.clone();
-    rt.spawn_blocking(move || {
-        let mut dlg = rfd::FileDialog::new();
-        if let Some(dir) = last {
-            dlg = dlg.set_directory(dir);
+    let Some(ui) = weak.upgrade() else { return };
+    pick_path(&ui, state, "Add a games folder", Want::Folder, |ui, state, folder| {
+        {
+            let mut st = state.lock().unwrap();
+            if !st.settings.library_dirs.contains(&folder) {
+                st.settings.library_dirs.push(folder.clone());
+            }
+            if let Err(e) = st.settings.save(&st.cache) {
+                eprintln!("xenia360: settings save failed: {e}");
+            }
         }
-        if let Some(folder) = dlg.pick_folder() {
-            let _ = weak2.upgrade_in_event_loop(move |ui| {
-                {
-                    let mut st = state2.lock().unwrap();
-                    if !st.settings.library_dirs.contains(&folder) {
-                        st.settings.library_dirs.push(folder.clone());
-                    }
-                    if let Err(e) = st.settings.save(&st.cache) {
-                        eprintln!("xenia360: settings save failed: {e}");
-                    }
-                }
-                ui.set_status_message(format!("Added {}", folder.display()).into());
-                scan_dirs_async(&ui, Arc::clone(&state2));
-            });
-        }
+        ui.set_status_message(format!("Added {}", folder.display()).into());
+        scan_dirs_async(ui, Arc::clone(state));
     });
+}
+
+type PathChosen = Box<dyn FnOnce(&AppWindow, &Shared, PathBuf) + Send>;
+
+/// Open the in-app browser; `done` runs if something is chosen.
+fn pick_path(
+    ui: &AppWindow,
+    state: &Shared,
+    title: &str,
+    want: Want,
+    done: impl FnOnce(&AppWindow, &Shared, PathBuf) + Send + 'static,
+) {
+    let mut st = state.lock().unwrap();
+    let browser = browser::Browser::new(want, browser::places(&st.settings.library_dirs));
+    show_browser(ui, &browser, 0);
+    st.path_pick = Some((browser, Box::new(done)));
+    drop(st);
+    ui.set_browser_title(title.into());
+    ui.set_browser_open(true);
+}
+
+fn show_browser(ui: &AppWindow, browser: &browser::Browser, focus: usize) {
+    let rows: Vec<BrowserRow> = browser
+        .entries()
+        .iter()
+        .map(|entry| BrowserRow {
+            label: entry.label().into(),
+            kind: match entry {
+                browser::Entry::Use => 0,
+                browser::Entry::Open { .. } => 1,
+                browser::Entry::File { .. } => 2,
+            },
+        })
+        .collect();
+    ui.set_browser_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_browser_path(browser.dir().map(|dir| dir.display().to_string()).unwrap_or_default().into());
+    ui.set_browser_focus(focus as i32);
+}
+
+fn close_browser(ui: &AppWindow, state: &Shared) {
+    state.lock().unwrap().path_pick = None;
+    ui.set_browser_open(false);
+}
+
+fn activate_browser_row(ui: &AppWindow, state: &Shared, index: i32) {
+    let mut st = state.lock().unwrap();
+    let Some((browser, _)) = st.path_pick.as_mut() else { return };
+    match usize::try_from(index).ok().and_then(|i| browser.activate(i)) {
+        Some(browser::Step::Moved) => show_browser(ui, browser, 0),
+        Some(browser::Step::Chosen(path)) => {
+            let picked = st.path_pick.take();
+            drop(st);
+            ui.set_browser_open(false);
+            if let Some((_, done)) = picked {
+                done(ui, state, path);
+            }
+        }
+        None => {}
+    }
+}
+
+/// B in the browser: back one step, or close it at the start.
+fn browser_back(ui: &AppWindow, state: &Shared) {
+    let mut st = state.lock().unwrap();
+    let Some((browser, _)) = st.path_pick.as_mut() else { return };
+    match browser.back() {
+        Some(focus) => show_browser(ui, browser, focus),
+        None => {
+            drop(st);
+            close_browser(ui, state);
+        }
+    }
 }
 
 fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
@@ -5072,10 +5162,11 @@ fn do_import_cover(index: i32, weak: &Weak<AppWindow>, state: &Shared) {
     let weak2 = weak.clone();
     let state2 = Arc::clone(state);
     let rt = state.lock().unwrap().rt.clone();
-    // Native dialog + file copy → Tokio blocking pool.
+    let images = Want::File(&["jpg", "jpeg", "png", "webp"]);
+    let Some(ui) = weak.upgrade() else { return };
+    pick_path(&ui, state, "Choose cover art", images, move |_, _, file| {
+    // File copy → Tokio blocking pool.
     rt.spawn_blocking(move || {
-        let dlg = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]);
-        let Some(file) = dlg.pick_file() else { return };
         let dir = app_data_dir().join("artwork");
         let ext = file
             .extension()
@@ -5104,6 +5195,7 @@ fn do_import_cover(index: i32, weak: &Weak<AppWindow>, state: &Shared) {
             ui.set_status_message("Cover imported".into());
             refresh_library(&ui, &state2);
         });
+    });
     });
 }
 
@@ -5239,6 +5331,24 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
                 crate::sound::play(Sfx::Select);
                 open_gamerpic_picker(&ui, &state);
             }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = Arc::clone(&state);
+        ui.on_browser_activated(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            crate::sound::play(Sfx::Select);
+            activate_browser_row(&ui, &state, index);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = Arc::clone(&state);
+        ui.on_browser_dismissed(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            crate::sound::play(Sfx::Back);
+            close_browser(&ui, &state);
         });
     }
     {
