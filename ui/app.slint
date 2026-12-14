@@ -2238,7 +2238,8 @@ export component AppWindow inherits Window {
                                 let top = [emulator-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     add-folder-setting.y, rescan-setting.y, sort-setting.y, exit-setting.y,
-                                    build-setting.y, canary-update-setting.y, edge-update-setting.y, profile-setting.y,
+                                    emulator-choice.y + build-setting.y, emulator-choice.y + canary-update-setting.y,
+                                    emulator-choice.y + edge-update-setting.y, profile-setting.y,
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
                                 backup-profile-setting.y, import-profile-setting.y, gamerpic-setting.y,
@@ -2421,42 +2422,43 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            Rectangle {
-                                height: 14px * root.modal-scale;
-                                background: transparent;
-                            }
-                            build-setting := OverrideRow {
+                            // Hidden as one block with a bundled emulator, so no
+                            // gap is left behind.
+                            emulator-choice := VerticalLayout {
                                 visible: !root.bundled-emulator;
-                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
-                                scale: root.modal-scale;
-                                label: "Switch emulator";
-                                value: root.xenia-build;
-                                focused: root.settings-focus == 11;
-                                row-index: 11;
-                                click-activates: true;
-                                activated => { root.extra-setting-activated(self.row-index); }
-                            }
-                            canary-update-setting := OverrideRow {
-                                visible: !root.bundled-emulator;
-                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
-                                scale: root.modal-scale;
-                                label: "Update Xenia Canary";
-                                value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-update;
-                                focused: root.settings-focus == 12;
-                                row-index: 12;
-                                click-activates: true;
-                                activated => { root.extra-setting-activated(self.row-index); }
-                            }
-                            edge-update-setting := OverrideRow {
-                                visible: !root.bundled-emulator;
-                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
-                                scale: root.modal-scale;
-                                label: "Update Xenia Edge";
-                                value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-update;
-                                focused: root.settings-focus == 13;
-                                row-index: 13;
-                                click-activates: true;
-                                activated => { root.extra-setting-activated(self.row-index); }
+                                height: root.bundled-emulator ? 0px : self.preferred-height;
+                                spacing: 12px * root.modal-scale;
+                                Rectangle {
+                                    height: 14px * root.modal-scale;
+                                    background: transparent;
+                                }
+                                build-setting := OverrideRow {
+                                    scale: root.modal-scale;
+                                    label: "Switch emulator";
+                                    value: root.xenia-build;
+                                    focused: root.settings-focus == 11;
+                                    row-index: 11;
+                                    click-activates: true;
+                                    activated => { root.extra-setting-activated(self.row-index); }
+                                }
+                                canary-update-setting := OverrideRow {
+                                    scale: root.modal-scale;
+                                    label: "Update Xenia Canary";
+                                    value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-update;
+                                    focused: root.settings-focus == 12;
+                                    row-index: 12;
+                                    click-activates: true;
+                                    activated => { root.extra-setting-activated(self.row-index); }
+                                }
+                                edge-update-setting := OverrideRow {
+                                    scale: root.modal-scale;
+                                    label: "Update Xenia Edge";
+                                    value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-update;
+                                    focused: root.settings-focus == 13;
+                                    row-index: 13;
+                                    click-activates: true;
+                                    activated => { root.extra-setting-activated(self.row-index); }
+                                }
                             }
                             profile-setting := OverrideRow {
                                 scale: root.modal-scale;
