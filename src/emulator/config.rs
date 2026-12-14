@@ -443,6 +443,9 @@ pub fn setting_order() -> Vec<SettingId> {
         out.extend(FIXED.iter().copied().filter(|id| setting_info(*id).category == cat));
         out.extend((0..TWEAKS.len()).map(SettingId::Tweak).filter(|id| setting_info(*id).category == cat));
     }
+    if super::bundled::is_active() {
+        out.retain(|&id| super::bundled::has_setting(id));
+    }
     out
 }
 
@@ -480,6 +483,9 @@ pub fn adapt_for_edge(flags: Vec<String>) -> Vec<String> {
 /// Keep only flags `build` accepts, in its spelling.
 pub fn flags_for_build(flags: Vec<String>, build: Build) -> Vec<String> {
     let kept: Vec<String> = flags.into_iter().filter(|f| flag_support(flag_key(f)).has(build)).collect();
+    if super::bundled::is_active() {
+        return super::bundled::adapt(kept);
+    }
     match build {
         Build::Edge => adapt_for_edge(kept),
         Build::Canary => kept,
