@@ -157,7 +157,16 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         settings.active_build = Build::Edge;
         let _ = settings.save(&cache);
     }
-    for build in [Build::Canary, Build::Edge] {
+    let bundled = emulator::bundled::path();
+    ui.set_bundled_emulator(bundled.is_some());
+    let detect: &[Build] = if let Some(path) = bundled {
+        emulator::bundled::pin(&mut settings, path);
+        let _ = settings.save(&cache);
+        &[]
+    } else {
+        &[Build::Canary, Build::Edge]
+    };
+    for &build in detect {
         if settings.build_path(build).is_some_and(emulator::detect::is_launchable) {
             continue;
         }
@@ -534,7 +543,10 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
     }
 
     if ui.get_guide_open() {
-        let rows = GUIDE_ROWS[ui.get_guide_tab().clamp(0, 2) as usize];
+        let rows = match ui.get_guide_tab().clamp(0, 2) {
+            1 if ui.get_bundled_emulator() => 1,
+            tab => GUIDE_ROWS[tab as usize],
+        };
         let tab = |delta: i32| {
             ui.set_guide_tab((ui.get_guide_tab() + delta).rem_euclid(GUIDE_ROWS.len() as i32));
             ui.set_guide_focus(0);
@@ -758,6 +770,7 @@ fn activate_guide(ui: &AppWindow, state: &Shared, action: i32) {
             ui.set_search_open(true);
         }
         // Emulator: the Guide stays open so the row's value updates in place.
+        (1, 0) if ui.get_bundled_emulator() => go(4),
         (1, 0) => switch_xenia_build(ui, state),
         (1, 1) => action_download_xenia(state, &weak, Build::Canary),
         (1, 2) => action_download_xenia(state, &weak, Build::Edge),
@@ -1249,9 +1262,13 @@ fn query_char(state: &Shared, ui: &AppWindow, ch: &str) {
 
 /// Move the settings-row focus with wrap-around.
 fn settings_move(ui: &AppWindow, delta: i32) {
-    let index = SETTINGS_ORDER.iter().position(|&row| row == ui.get_settings_focus()).unwrap_or(0);
-    let next = (index as i32 + delta).rem_euclid(SETTINGS_ORDER.len() as i32);
-    ui.set_settings_focus(SETTINGS_ORDER[next as usize]);
+    let order: Vec<i32> = SETTINGS_ORDER
+        .into_iter()
+        .filter(|row| !(ui.get_bundled_emulator() && matches!(row, 11..=13)))
+        .collect();
+    let index = order.iter().position(|&row| row == ui.get_settings_focus()).unwrap_or(0);
+    let next = (index as i32 + delta).rem_euclid(order.len() as i32);
+    ui.set_settings_focus(order[next as usize]);
 }
 
 /// Activate the focused settings row (A button).
@@ -1901,6 +1918,9 @@ fn content_root_for(settings: &AppSettings, build: Build) -> Result<PathBuf, Str
 /// The emulator a game starts with: its own choice (game page › Game
 /// settings › Emulator), else Settings › Switch emulator.
 fn game_build(settings: &AppSettings, row: &GameRow) -> Build {
+    if emulator::bundled::is_active() {
+        return Build::Edge;
+    }
     emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator().unwrap_or(settings.active_build)
 }
 
@@ -2801,7 +2821,12 @@ fn steam_edit(ui: &AppWindow, state: &Shared, add: bool) {
             let file = crate::steam::shortcuts_file(&account);
             let mut appid = None;
             if add {
-                let exe = std::env::current_exe().map_err(|e| format!("Could not locate Xenia360: {e}"))?;
+                // Inside an AppImage the running binary sits in a temporary
+                // mount, so the shortcut has to name the AppImage itself.
+                let exe = match std::env::var_os("APPIMAGE") {
+                    Some(appimage) => PathBuf::from(appimage),
+                    None => std::env::current_exe().map_err(|e| format!("Could not locate Xenia360: {e}"))?,
+                };
                 let icon = steam_icon();
                 let replaced = crate::steam::edit_file(&file, |root| {
                     let replaced = crate::steam::upsert(root, crate::steam::shortcut_entry(&exe, icon.as_deref()))?;
@@ -3356,6 +3381,9 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
         // view holds indices into rows; the DB key is the row's own id.
         st.rows[st.view[idx]].id
     };
+    if row == 0 && emulator::bundled::is_active() {
+        return;
+    }
     if row == 0 {
         // The Emulator row: Default → Xenia Canary → Xenia Edge → Default.
         let st = state.lock().unwrap();
@@ -3982,8 +4010,14 @@ fn game_entry_from_row(
     let ovr = emulator::config::GameOverrides::from_json(row.overrides.as_deref());
     // Game page "Game settings" tab: every setting, grouped by category, in
     // the order cycle_override uses (emulator::config::setting_order).
-    let game = ovr.emulator().unwrap_or(build);
-    let mut settings_rows = vec![emulator_row(&ovr, build, installed[(game == Build::Edge) as usize])];
+    let game = ovr.emulator().filter(|_| !crate::emulator::bundled::is_active()).unwrap_or(build);
+    let mut emulator = emulator_row(&ovr, build, installed[(game == Build::Edge) as usize]);
+    if crate::emulator::bundled::is_active() {
+        emulator.state = "Bundled".into();
+        emulator.detail = "This game starts with the Xenia that came with the dashboard.".into();
+        emulator.enabled = false;
+    }
+    let mut settings_rows = vec![emulator];
     settings_rows.extend(setting_rows(&ovr, Some(global), game));
     let patch_summary = patch_summary(&page.patches);
     GameEntry {
@@ -4403,7 +4437,8 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
     };
 
     // The game's own emulator choice, else the global one.
-    let chosen = emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator();
+    let chosen = emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator()
+        .filter(|_| !emulator::bundled::is_active());
     let build = chosen.unwrap_or(settings.active_build);
     let xenia = settings.build_path(build).map(Path::to_path_buf);
     let xenia = match xenia {
@@ -4824,6 +4859,9 @@ fn toggle_offline_profile(ui: &AppWindow, state: &Shared) {
 }
 
 fn switch_xenia_build(ui: &AppWindow, state: &Shared) {
+    if emulator::bundled::is_active() {
+        return;
+    }
     let mut st = state.lock().unwrap();
     st.settings.active_build = st.settings.active_build.other();
     if let Err(error) = st.settings.save(&st.cache) {
@@ -4835,6 +4873,9 @@ fn switch_xenia_build(ui: &AppWindow, state: &Shared) {
 }
 
 fn action_download_xenia(state: &Shared, weak: &Weak<AppWindow>, build: Build) {
+    if emulator::bundled::is_active() {
+        return;
+    }
     let (saved, portable_root, rt) = {
         let mut st = state.lock().unwrap();
         if st.xenia_downloading {
@@ -4905,6 +4946,9 @@ fn action_download_xenia(state: &Shared, weak: &Weak<AppWindow>, build: Build) {
 }
 
 fn action_choose_xenia(state: &Shared, weak: &Weak<AppWindow>) {
+    if emulator::bundled::is_active() {
+        return;
+    }
     let current = {
         let st = state.lock().unwrap();
         if st.xenia_downloading {

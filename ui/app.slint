@@ -1384,6 +1384,8 @@ export component AppWindow inherits Window {
     in-out property <string> status-message: "";
     in-out property <string> xenia-path: "";
     in-out property <string> xenia-build: "Xenia Canary";
+    // A packaged emulator is pinned: no switching, downloading or browsing.
+    in property <bool> bundled-emulator: false;
     in-out property <string> canary-update: "Install";
     in-out property <string> edge-update: "Install";
     // Short forms for the narrow Guide blade (installed version or "Install").
@@ -1549,6 +1551,18 @@ export component AppWindow inherits Window {
     changed wanted-background => { root.background-wanted(root.wanted-background); }
     private property <bool> show-art: root.bg-has && root.section-index != 4;
 
+    private property <[GuideItem]> emulator-guide-items: root.bundled-emulator ? [
+            { label: "Emulator settings", value: "", icon: Icons.gear },
+        ] : [
+            { label: "Switch emulator", value: root.xenia-build, icon: Icons.swap },
+            { label: "Update Xenia Canary",
+              value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-short,
+              icon: Icons.download },
+            { label: "Update Xenia Edge",
+              value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-short,
+              icon: Icons.download },
+            { label: "Emulator settings", value: "", icon: Icons.gear },
+        ];
     // Guide rows per tab. Activation order is mirrored in src/app.rs.
     private property <[[GuideItem]]> guide-items: [
         [
@@ -1559,16 +1573,7 @@ export component AppWindow inherits Window {
             { label: "Recently Played", value: "", icon: Icons.clock },
             { label: "Search", value: "", icon: Icons.search },
         ],
-        [
-            { label: "Switch emulator", value: root.xenia-build, icon: Icons.swap },
-            { label: "Update Xenia Canary",
-              value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-short,
-              icon: Icons.download },
-            { label: "Update Xenia Edge",
-              value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-short,
-              icon: Icons.download },
-            { label: "Emulator settings", value: "", icon: Icons.gear },
-        ],
+        root.emulator-guide-items,
         [
             { label: "Settings", value: "", icon: Icons.gear },
             { label: "Rescan library", value: "", icon: Icons.refresh },
@@ -2300,7 +2305,7 @@ export component AppWindow inherits Window {
                                         alignment: center;
                                         spacing: 2px * root.modal-scale;
                                         Text {
-                                            text: root.xenia-build;
+                                            text: root.bundled-emulator ? "Bundled Xenia" : root.xenia-build;
                                             color: nxe-theme.text-secondary;
                                             font-size: 16px * root.modal-scale;
                                         }
@@ -2337,7 +2342,7 @@ export component AppWindow inherits Window {
                                     }
 
                                     // Not configured, idle: Download + Browse.
-                                    if root.xenia-path == "" && !root.xenia-downloading: VerticalLayout {
+                                    if !root.bundled-emulator && root.xenia-path == "" && !root.xenia-downloading: VerticalLayout {
                                         height: 100%;
                                         alignment: center;
                                         HorizontalLayout {
@@ -2388,7 +2393,7 @@ export component AppWindow inherits Window {
                                     }
 
                                     // Configured, idle: Change…
-                                    if root.xenia-path != "" && !root.xenia-downloading: VerticalLayout {
+                                    if !root.bundled-emulator && root.xenia-path != "" && !root.xenia-downloading: VerticalLayout {
                                         height: 100%;
                                         alignment: center;
                                         Rectangle {
@@ -2421,6 +2426,8 @@ export component AppWindow inherits Window {
                                 background: transparent;
                             }
                             build-setting := OverrideRow {
+                                visible: !root.bundled-emulator;
+                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
                                 scale: root.modal-scale;
                                 label: "Switch emulator";
                                 value: root.xenia-build;
@@ -2430,6 +2437,8 @@ export component AppWindow inherits Window {
                                 activated => { root.extra-setting-activated(self.row-index); }
                             }
                             canary-update-setting := OverrideRow {
+                                visible: !root.bundled-emulator;
+                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
                                 scale: root.modal-scale;
                                 label: "Update Xenia Canary";
                                 value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-update;
@@ -2439,6 +2448,8 @@ export component AppWindow inherits Window {
                                 activated => { root.extra-setting-activated(self.row-index); }
                             }
                             edge-update-setting := OverrideRow {
+                                visible: !root.bundled-emulator;
+                                height: root.bundled-emulator ? 0px : 52px * root.modal-scale;
                                 scale: root.modal-scale;
                                 label: "Update Xenia Edge";
                                 value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-update;

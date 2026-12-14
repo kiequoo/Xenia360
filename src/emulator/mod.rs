@@ -23,6 +23,7 @@ pub mod patches;
 pub mod saves;
 pub mod detect;
 pub mod download;
+pub mod bundled;
 pub mod profile;
 
 #[cfg(target_os = "linux")]
