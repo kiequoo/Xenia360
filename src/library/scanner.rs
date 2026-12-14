@@ -357,6 +357,18 @@ fn classify_entry(path: &Path) -> Option<FoundGame> {
     }
 
     let lower = name.to_ascii_lowercase();
+    // Some collections name their XBLA packages `.xex`. Like Xenia, go by
+    // what the file holds.
+    if lower.ends_with(".xex")
+        && let Some((format, title_id)) = package_info(path)
+    {
+        return Some(FoundGame {
+            launch_path: path.to_path_buf(),
+            format,
+            title_id,
+            name_hint: path.file_stem()?.to_string_lossy().into_owned(),
+        });
+    }
     if lower.ends_with(".xex") {
         let title_id = read_xex_header(path)
             .and_then(|b| titleid::title_id_from_xex(&b))
@@ -724,6 +736,20 @@ mod tests {
         assert_eq!(scan.games[1].format, GameFormat::Xbla);
         assert_eq!(scan.games[1].title_id.as_deref(), Some("584108DA"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_packages_named_xex() {
+        use crate::emulator::content::{self, tests::package};
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Peggle.xex"), package(b"LIVE", 0x000D_0000, 0x5841_0889, false, "Peggle")).unwrap();
+        fs::write(dir.path().join("Add-on.xex"), package(b"LIVE", content::MARKETPLACE, 0x5841_0889, true, "Add-on")).unwrap();
+
+        let games = scan_root(dir.path(), 1).games;
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].format, GameFormat::Xbla);
+        assert_eq!(games[0].title_id.as_deref(), Some("58410889"));
+        assert_eq!(games[0].name_hint, "Peggle");
     }
 
     #[test]
