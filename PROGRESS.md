@@ -7,8 +7,23 @@
 - A game's shortcut had only a portrait (cover) and a hero (background), so
   Steam's wide capsule came up empty. `Artwork::game` now cuts one from the
   background (scaled to cover 920x430, centre-cropped, JPEG, deterministic so
-  removal still recognises it). No source here has a logo or a wide capsule of
-  its own, so Steam still draws the name where there is no logo.
+  removal still recognises it).
+- What the sources have (x360db `artwork`, Halo 3 as the example): `boxart`
+  219x300 (the cover), `background` 1280x720, `banner` 420x95 (a small promo strip
+  with the logo inside the picture), `icon` (`tile.png`) 64x64 and a `gallery` of
+  `screenlg<N>.jpg` at 1000x562. None is a wide capsule or a transparent logo; the
+  banner is the wrong shape and too small for a 920x430 capsule. TheGamesDB has
+  `clearlogo`/`banner` types but needs the key this build leaves out. Steam draws the
+  name itself where there is no logo.
+- **SteamGridDB** (`src/steam/grid.rs`): with the user's own free API key, a
+  game's wide capsule comes from steamgriddb.com (search by title, then the
+  first static 920x430 / 460x215 grid), so it carries the game's name. The key is
+  Settings › SteamGridDB key (on-screen keyboard), else `STEAMGRIDDB_API_KEY`,
+  else `~/.config/xenia360/steamgriddb-key`; none is embedded. With no key, or
+  nothing for the game, the capsule is the background crop. The bytes written are
+  kept in `steam-capsules/` so removal still recognises them. The endpoints are
+  from SteamGridDB's public API as documented by its client libraries; not yet
+  run against the live site (no key here).
 
 ## 2026-12-15 — Steam button on the game page; `--launch` listens for the exit combo
 

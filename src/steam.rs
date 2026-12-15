@@ -25,6 +25,7 @@
 //! available, picked up at Steam's next start), the live client when it is
 //! running with remote debugging, and neither (a clear error) otherwise.
 
+pub mod grid;
 pub mod live;
 
 use std::fs;

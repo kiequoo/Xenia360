@@ -104,6 +104,9 @@ pub struct AppSettings {
     /// Interface sound volume: an index into `sound::LEVELS` (0 = Off).
     #[serde(default = "default_ui_sounds")]
     pub ui_sounds: u8,
+    /// The user's SteamGridDB API key (wide capsules for Steam shortcuts).
+    #[serde(default)]
+    pub steamgriddb_key: Option<String>,
     /// Gamer pictures this dashboard wrote, by profile XUID.
     #[serde(default)]
     pub gamerpics: std::collections::HashMap<String, GamerpicChoice>,
@@ -139,6 +142,7 @@ impl Default for AppSettings {
             update_checked_at: 0,
             theme_silver: false,
             ui_sounds: default_ui_sounds(),
+            steamgriddb_key: None,
             gamerpics: Default::default(),
         }
     }

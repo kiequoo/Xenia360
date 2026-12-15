@@ -1486,6 +1486,8 @@ export component AppWindow inherits Window {
     callback xs-advanced-toggled();
     // Settings › Steam shortcut: Add / In Steam / Steam not found.
     in property <string> steam-status: "Add";
+    // Settings › SteamGridDB key: Set / Not set.
+    in property <string> sgdb-status: "Not set";
     callback xs-tab-clicked(int);
     callback xs-row-clicked(int);
     callback xs-reset();
@@ -2335,7 +2337,7 @@ export component AppWindow inherits Window {
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
                                 backup-profile-setting.y, import-profile-setting.y, gamerpic-setting.y,
-                                sounds-setting.y, self-update-setting.y][self.focused-row];
+                                sounds-setting.y, self-update-setting.y, sgdb-setting.y][self.focused-row];
                                 let margin = 12px * root.modal-scale;
                                 let below = top + 64px * root.modal-scale + margin - self.height;
                                 let above = top - margin;
@@ -2617,6 +2619,15 @@ export component AppWindow inherits Window {
                                 value: root.steam-status;
                                 focused: root.settings-focus == 20;
                                 row-index: 20;
+                                click-activates: true;
+                                activated => { root.extra-setting-activated(self.row-index); }
+                            }
+                            sgdb-setting := OverrideRow {
+                                scale: root.modal-scale;
+                                label: "SteamGridDB key";
+                                value: root.sgdb-status;
+                                focused: root.settings-focus == 26;
+                                row-index: 26;
                                 click-activates: true;
                                 activated => { root.extra-setting-activated(self.row-index); }
                             }

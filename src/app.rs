@@ -53,6 +53,8 @@ struct UiState {
     xs_game: Option<i64>,
     /// The option (index into xenia_options::OPTIONS) the value entry edits.
     value_edit: Option<usize>,
+    /// The value entry is editing the SteamGridDB key.
+    key_edit: bool,
     cache: Cache,
     settings: AppSettings,
     /// Master game list (alphabetical by title).
@@ -252,6 +254,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         self_update: Default::default(),
         xs_game: None,
         value_edit: None,
+        key_edit: false,
         rt,
     }));
 
@@ -267,6 +270,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     refresh_library(&ui, &state);
     refresh_game_info(&ui, &state, false);
     refresh_steam_status(&ui, &state);
+    refresh_steamgriddb_status(&ui, &state);
     refresh_gamerscore(&ui, &state);
     load_gamerpic_gallery(&ui, &state);
     // Fill in metadata/artwork for anything pending (offline-safe: failures
@@ -1078,7 +1082,9 @@ fn close_search_clear(ui: &AppWindow, state: &Shared) {
 fn cancel_text_input(ui: &AppWindow, state: &Shared) {
     if ui.get_value_open() {
         ui.set_value_open(false);
-        state.lock().unwrap().value_edit = None;
+        let mut st = state.lock().unwrap();
+        st.value_edit = None;
+        st.key_edit = false;
     } else if ui.get_profile_open() {
         if !ui.get_profile_busy() {
             ui.set_profile_open(false);
@@ -1188,7 +1194,7 @@ const KB_DONE: i32 = 44;
 // 1 opens the Xenia settings page (2-6 and 15-17 were its rows once).
 // 20 adds or removes the Steam shortcut.
 // 25 updates Xenia360 itself.
-const SETTINGS_ORDER: [i32; 18] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 25];
+const SETTINGS_ORDER: [i32; 19] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 26, 7, 8, 9, 10, 19, 24, 25];
 
 /// Flat keyboard index → (row, column).
 fn kb_locate(index: i32) -> (usize, usize) {
@@ -1416,6 +1422,7 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
         23 => open_gamerpic_picker(ui, state),
         24 => cycle_ui_sounds(ui, state),
         25 => update::activate(ui, state),
+        26 => open_steamgriddb_key(ui, state),
         _ => {}
     }
 }
@@ -3057,19 +3064,31 @@ fn steam_game_edit(ui: &AppWindow, state: &Shared, row: GameRow, add: bool) {
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     let title = display_title(&row);
+    let sgdb_key = crate::steam::grid::key(state.lock().unwrap().settings.steamgriddb_key.as_deref());
     ui.set_status_message(if add { format!("Adding {title} to Steam…") } else { format!("Removing {title} from Steam…") }.into());
     rt.spawn_blocking(move || {
         let result = (|| -> Result<String, steam::Error> {
             let spec = game_spec(&row)?;
-            let art = Artwork::game(row.cover_path.as_deref().map(Path::new), row.background_path.as_deref().map(Path::new));
+            let mut art = Artwork::game(row.cover_path.as_deref().map(Path::new), row.background_path.as_deref().map(Path::new));
             let mut registry = Registry::load();
             if add {
+                // A wide capsule with the game's name, when SteamGridDB has one.
+                if let Some(key) = &sgdb_key
+                    && let Ok(Some(capsule)) = steam::grid::wide_capsule(key, &title)
+                {
+                    steam::grid::remember(&row.path, &capsule);
+                    art.banner = Some(capsule);
+                }
                 let added = steam::add(&spec, &art, None)?;
                 registry.insert(&row.path, added.appid, &spec.launch_options);
                 registry.save()?;
                 Ok(added_message(&title, &added))
             } else {
+                if let Some(capsule) = steam::grid::recall(&row.path) {
+                    art.banner = Some(capsule);
+                }
                 steam::remove_spec(&spec, &art, registry.appid(&row.path))?;
+                steam::grid::forget(&row.path);
                 registry.remove(&row.path);
                 registry.save()?;
                 Ok(format!("{title} removed from Steam"))
@@ -3816,6 +3835,10 @@ fn value_submit(ui: &AppWindow, state: &Shared) {
         return;
     }
     let text = ui.get_value_text().to_string();
+    if state.lock().unwrap().key_edit {
+        save_steamgriddb_key(ui, state, &text);
+        return;
+    }
     let result = {
         let mut st = state.lock().unwrap();
         let Some(i) = st.value_edit else {
@@ -3836,6 +3859,38 @@ fn value_submit(ui: &AppWindow, state: &Shared) {
     };
     ui.set_value_open(false);
     xs_after_save(ui, state, result);
+}
+
+/// Settings › SteamGridDB key: type the key on the on-screen keyboard (the
+/// value entry). An empty entry removes it.
+fn open_steamgriddb_key(ui: &AppWindow, state: &Shared) {
+    let current = {
+        let mut st = state.lock().unwrap();
+        st.key_edit = true;
+        st.settings.steamgriddb_key.clone().unwrap_or_default()
+    };
+    ui.set_value_title("SteamGridDB API key".into());
+    ui.set_value_text(current.into());
+    ui.set_value_message("Free at steamgriddb.com › Preferences › API · gives Steam shortcuts a wide capsule with the game's name".into());
+    ui.set_value_open(true);
+}
+
+fn save_steamgriddb_key(ui: &AppWindow, state: &Shared, text: &str) {
+    {
+        let mut st = state.lock().unwrap();
+        st.key_edit = false;
+        st.settings.steamgriddb_key = Some(text.trim().to_string()).filter(|k| !k.is_empty());
+        if let Err(e) = st.settings.save(&st.cache) {
+            eprintln!("xenia360: settings save failed: {e}");
+        }
+    }
+    ui.set_value_open(false);
+    refresh_steamgriddb_status(ui, state);
+}
+
+fn refresh_steamgriddb_status(ui: &AppWindow, state: &Shared) {
+    let configured = state.lock().unwrap().settings.steamgriddb_key.clone();
+    ui.set_sgdb_status(crate::steam::grid::key_source(configured.as_deref()).into());
 }
 
 /// Whether the on-screen keyboard is up (search, profile name or a value).

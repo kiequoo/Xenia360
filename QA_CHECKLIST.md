@@ -330,3 +330,8 @@ Row indices for focus checks: 0 Xenia exe · 1–6 global overrides ·
    closes and Steam shows the game as stopped. If its window ignores the
    request (gamescope), it is asked to end after about 6 s and ended after
    6 s more.
+
+## SteamGridDB capsule
+- [ ] Settings › SteamGridDB key opens the keyboard; DONE shows "Set"; clearing it shows "Not set".
+- [ ] With a key, Add to Steam on a game gives a wide capsule with its name; Remove deletes it.
+- [ ] Without a key (or an unknown game) the capsule is the background crop, and nothing errors.
