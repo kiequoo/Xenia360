@@ -2,6 +2,28 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-15 — Linux: stop reading a pad twice under Steam Input
+
+- Found on the Odin 3: one press on the Bluetooth Xbox pad moved the selector two
+  games. `controller/linux.rs` read every `/dev/input/event*` gamepad, so it read
+  both the real pad and Steam Input's virtual copy ("Microsoft X-Box 360 pad N",
+  28de:11ff), and each sent the press.
+- Steam already says which to use. For a shortcut with Steam Input on it sets
+  `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1` and
+  `SDL_GAMECONTROLLER_IGNORE_DEVICES` (the real devices it virtualized, e.g.
+  0x045e/0x0b13). `DeviceFilter` applies the same rules as SDL's
+  `SDL_ShouldIgnoreGamepad`: the virtual pad only when allowed, an `_EXCEPT` list
+  as an allow-list, otherwise the ignore list. `@file` lists work too.
+- Launched with Steam Input off, or outside Steam, nothing is set: the real pads are
+  used and the virtual pad is ignored, as before for a plain run.
+- Filtered devices are logged once on stderr and not reopened every scan.
+- xenia_edge needs no change: it inherits the same variables and SDL filters.
+- Tests: list parsing, bool parsing and three filter scenarios. On this laptop run
+  them with `AWS_LC_SYS_USE_SYSTEM=0` (see the toolchain note below). Not yet tried
+  on the Odin.
+- Open: if InputPlumber leaves the built-in `AYN Odin3 Gamepad` (2020:3001) visible
+  next to its virtual copy, that pad could still double. Check on the device.
+
 ## 2026-12-15 — Wide capsule for a game's Steam shortcut
 
 - A game's shortcut had only a portrait (cover) and a hero (background), so
