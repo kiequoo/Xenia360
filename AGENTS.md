@@ -97,6 +97,28 @@ feel like an actual gaming console operating system, not a generic emulator laun
 - Do not just provide instructions, explanations, or code snippets — create the
   actual application.
 
+## This fork only: arm64 AppImage CI
+
+`.github/workflows/linux-arm64.yml` exists **only in the kiequoo/Xenia360 fork**
+(upstream has no `.github`, and nothing here is for upstream). It builds
+`Xenia360-arm64.AppImage` natively on `ubuntu-22.04-arm` and uploads it as the
+`xenia360-linux-arm64` artifact. It runs on pushes to `main`, on every
+`pull_request`, on `workflow_dispatch`, and on tags `v*-arm64.*` (which also
+publish a release).
+
+- **Every PR in the fork must build the AppImage**; check the run is green and
+  take the artifact from it to test on the Odin 3 (arm64 can't be built on the
+  x86 dev host). Don't remove the `pull_request` trigger.
+- Branches meant for **upstream PRs** are cut from `upstream/main`, so they
+  don't carry the workflow and must not gain it. To get an AppImage for one, open
+  a PR from that branch against the fork's `main` as well: the PR run uses the
+  merged tree, which includes the workflow. Pushing the branch alone doesn't
+  trigger a build.
+- A tag must match `Cargo.toml`'s version (`v<version>-arm64.<n>`), or the
+  build fails on purpose.
+- The workflow builds with `--locked`: commit `Cargo.lock` with dependency
+  changes.
+
 ## Target platform & toolchain
 
 - Primary target: `x86_64-pc-windows-msvc` (Windows 10/11).

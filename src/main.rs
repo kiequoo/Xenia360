@@ -22,6 +22,18 @@ mod selfupdate;
 mod steam;
 
 fn main() {
+    // `--launch <game>` (what a game's Steam shortcut runs): start that game
+    // and nothing else, with no window.
+    let args: Vec<String> = std::env::args().collect();
+    match app::launch_requested(&args) {
+        Some(Some(game)) => std::process::exit(app::run_launch(game)),
+        Some(None) => {
+            eprintln!("xenia360: --launch needs the path of a game in the library");
+            std::process::exit(2);
+        }
+        None => {}
+    }
+
     // Multi-threaded runtime for all background work. Held for the lifetime
     // of the app; `app::run` blocks in the Slint event loop until the window
     // closes.

@@ -302,3 +302,27 @@ Row indices for focus checks: 0 Xenia exe · 1–6 global overrides ·
       blocking toasts except scan DB errors.
 - [ ] Corrupt/missing database file → app recreates it (or fails with a
       stderr message, not a silent hang).
+
+
+## Steam shortcuts (per game, and while Steam runs)
+
+1. Steam closed: Settings › Add to Steam adds Xenia360; a game's page › Game
+   settings › Steam (last row) adds that game. Start Steam: both are in the
+   library with artwork, and the game's launch options end in
+   `--launch '<path>'`. Launching it from Steam starts the game with no
+   dashboard, and its playtime shows in Xenia360 afterwards. The previous
+   `shortcuts.vdf` is kept as `shortcuts.vdf.xenia360-backup`.
+2. Steam running with remote debugging on (SteamOS, Armada OS, or
+   `<Steam>/.cef-enable-remote-debugging` present at Steam's start): the same
+   adds appear in the library at once, with a message saying so. Removing
+   from the game page takes them out again, with their artwork.
+3. Steam running without remote debugging: adding offers "Allow shortcuts
+   while Steam runs?". Yes creates the marker file and says to restart Steam;
+   afterwards, if Steam wasn't restarted, the message asks for a restart.
+4. Closing Steam, then adding or removing, uses the file again (no restart
+   or marker needed). A shortcut removed in Steam's own interface while
+   Steam is closed shows as "Add" again on the game page.
+5. Armada OS: a game's launch options begin with
+   `/usr/libexec/armada/armada-game-launch %command%`, and Vela/performance
+   profiles are per game.
+6. `xenia360 --launch <path not in the library>` prints why and exits 2.

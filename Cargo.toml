@@ -41,6 +41,8 @@ cpal = "0.18"
 lzxd = "0.2"
 aes = "0.8"
 ruzstd = "0.9.1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+base64 = "0.23"
 
 [build-dependencies]
 slint-build = "1.19"
