@@ -2,6 +2,88 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-15 — Wide capsule for a game's Steam shortcut
+
+- A game's shortcut had only a portrait (cover) and a hero (background), so
+  Steam's wide capsule came up empty. `Artwork::game` now cuts one from the
+  background (scaled to cover 920x430, centre-cropped, JPEG, deterministic so
+  removal still recognises it).
+- What the sources have (x360db `artwork`, Halo 3 as the example): `boxart`
+  219x300 (the cover), `background` 1280x720, `banner` 420x95 (a small promo strip
+  with the logo inside the picture), `icon` (`tile.png`) 64x64 and a `gallery` of
+  `screenlg<N>.jpg` at 1000x562. None is a wide capsule or a transparent logo; the
+  banner is the wrong shape and too small for a 920x430 capsule. TheGamesDB has
+  `clearlogo`/`banner` types but needs the key this build leaves out. Steam draws the
+  name itself where there is no logo.
+- **SteamGridDB** (`src/steam/grid.rs`): with the user's own free API key, a
+  game's Steam artwork comes from steamgriddb.com: search by title, then the first
+  static portrait (600x900), wide capsule (920x430, so it carries the name), hero
+  (1920x620) and logo. Any kind it lacks keeps the library's own art (cover,
+  background crop). The key is Settings › SteamGridDB key (on-screen keyboard),
+  else `STEAMGRIDDB_API_KEY`, else `~/.config/xenia360/steamgriddb-key`; none is
+  embedded. The bytes written are kept in `steam-art/` so removal still
+  recognises them. Checked live against the API (search plus all four kinds
+  returned results for Hydro Thunder Hurricane).
+
+## 2026-12-15 — Steam button on the game page; `--launch` listens for the exit combo
+
+- Found on the Odin 3: a game started from its Steam shortcut ignored the exit
+  combo. `--launch` has no dashboard, so nothing read the controller. It now
+  starts the controller backend and, on the configured combo, closes Xenia the
+  way the dashboard does (`emulator::close_gracefully`); if the window request
+  isn't carried (gamescope) Xenia is sent SIGTERM after 6 s and SIGKILL after 6 s
+  more (`taskkill` on Windows). `XENIA360_NO_CONTROLLER=1` still turns it off.
+- "Add to Steam" moved out of the last row of Game settings to a button beside
+  Play / Favorite / Artwork (`In Steam` once added). It is the fourth action
+  on the focus row (D-pad right from Artwork, then A) and has no button glyph of its
+  own (every free button already does something). Focus indices after the actions
+  start at `ACTIONS` (4), not 3. `GameEntry` gained `steam`.
+- Tests: a game that ignores the close request is ended; one that closes by itself
+  is left alone. 179 pass.
+
+## 2026-12-15 — Steam shortcuts per game, and while Steam is running
+
+- `src/steam.rs` stays where it is (so upstream edits to it still merge) and gains the `src/steam/live.rs` submodule. `Spec` describes a
+  shortcut (Xenia360 itself, or one game: `--launch '<path>'`, with Armada
+  OS's `armada-game-launch %command%` prefix when that wrapper exists);
+  `Artwork` is the images (Xenia360's own, or a game's cover as portrait and
+  background as hero). Ownership is by appid, by launch options (a moved
+  executable) or, for the dashboard, by name.
+- `steam::add` / `steam::remove_spec` pick the way each time: Steam closed →
+  `shortcuts.vdf` + grid files as before (always available, needs no
+  debugging switch); Steam running with its remote-debugging endpoint
+  (`127.0.0.1:8080`, `.cef-enable-remote-debugging`) → Steam's own client
+  through `Runtime.evaluate` on `SharedJSContext` (`AddShortcut`,
+  `SetShortcutName`, `SetShortcutLaunchOptions`, `SetCustomArtworkForApp`,
+  `RemoveShortcut`, as the Decky plugins call them); Steam running without it
+  → `Error::NeedsDebugging` and a prompt to create the marker file (never
+  writes the file while Steam runs, since Steam would overwrite it). If Steam
+  closes during a live call, the file is used instead.
+- Checked against the Odin 3's running Steam (ssh tunnel to port 8080): add →
+  shows with its name → portrait artwork lands in `userdata/<id>/config/
+  grid/<appid>p.png` → remove → gone. Asset types 0 portrait, 1 hero, 2 logo,
+  3 banner (as armcade passes them). A live shortcut's appid is random, not the
+  file's CRC, so it is kept in `steam-shortcuts.json` (`Registry`) next to the
+  library database, and file entries are matched by launch options.
+- New dependencies: `tungstenite` 0.30 (handshake only; loopback `ws://`) and
+  `base64`.
+- `xenia360 --launch <game>` (`src/app/launch.rs`): runs one game with no
+  window, with the dashboard's own command (`game_command`, split out of
+  `launch_game`; `prepare_settings` split out of `run`), records launch,
+  playtime and module hashes, backs up saves, and exits with Xenia's code.
+- UI: Game settings tab gets a last row "Steam" (Add / In Steam; A adds, or
+  asks to remove). Settings › Add to Steam no longer refuses while Steam
+  runs. `STEAM_GAMES` (read on a worker) feeds the rows.
+- Tests: CDP reply parsing and script escaping, game vs dashboard entries in one
+  list, moved executables, game artwork, mode choice (Steam closed never looks for
+  the endpoint), the registry, `--launch` parsing, the library lookup, a headless run
+  with a stand-in Xenia (exit code, playtime, module hashes), and the command the
+  dashboard builds. 178 pass. An `--ignored` test drives a real Steam.
+- Not done here: the Windows GNU check (the MinGW toolchain isn't on this
+  laptop), the arm64 AppImage and the on-screen check of the new row.
+- Building on this laptop: `AWS_LC_SYS_USE_SYSTEM=0` is needed, or aws-lc-sys
+  links the system AWS-LC (Arch) and tests fail to link.
+
 ## 2026-12-14 — 0.1.4: Xenia360 updates itself
 
 - `src/selfupdate.rs`: reads the latest GitHub release, picks this

@@ -97,6 +97,57 @@ feel like an actual gaming console operating system, not a generic emulator laun
 - Do not just provide instructions, explanations, or code snippets — create the
   actual application.
 
+## This fork only: arm64 AppImage CI
+
+`.github/workflows/linux-arm64.yml` exists **only in the kiequoo/Xenia360 fork**
+(upstream has no `.github`, and nothing here is for upstream). It builds
+`Xenia360-arm64.AppImage` natively on `ubuntu-22.04-arm` and uploads it as the
+`xenia360-linux-arm64` artifact. It runs on pushes to `main`, on every
+`pull_request`, on `workflow_dispatch`, and on tags `v*-arm64.*` (which also
+publish a release).
+
+- **Every PR in the fork must build the AppImage**; check the run is green and
+  take the artifact from it to test on the Odin 3 (arm64 can't be built on the
+  x86 dev host). Don't remove the `pull_request` trigger.
+- Branches meant for **upstream PRs** are cut from `upstream/main`, so they
+  don't carry the workflow and must not gain it. To get an AppImage for one, open
+  a PR from that branch against the fork's `main` as well: the PR run uses the
+  merged tree, which includes the workflow. Pushing the branch alone doesn't
+  trigger a build.
+- A tag must match `Cargo.toml`'s version (`v<version>-arm64.<n>`), or the
+  build fails on purpose.
+- The workflow builds with `--locked`: commit `Cargo.lock` with dependency
+  changes.
+
+## This fork only: keep changes easy to merge from upstream
+
+This fork regularly merges `upstream/main` (`git fetch upstream && git merge
+upstream/main`; never GitHub's "Sync fork"). Upstream is small, ships large
+releases, and edits `src/app.rs`, `ui/app.slint`, `Cargo.toml` and
+`PROGRESS.md` most. Write fork changes so those merges stay cheap:
+
+- **Don't move, rename or split existing files.** A moved file that also
+  grows past about half its old size stops being detected as a rename, and
+  upstream's edits to it then conflict as modify/delete. Add new code in new
+  files or submodules (`steam.rs` gained `steam/live.rs`; it did not become
+  `steam/mod.rs`).
+- **Prefer adding to rewriting.** In shared files, add a small call or branch
+  and put the logic in a new file. Don't reformat, reorder or rename
+  surrounding code, and don't run a formatter over files you didn't change.
+- **Moving code out of a shared function is a last resort.** Upstream edits
+  to the moved lines can't be carried over by Git and have to be ported by
+  hand (`game_command` and `prepare_settings` were split out of `launch_game`
+  and `run` so `--launch` could share them). If you do it, keep the move
+  mechanical, note it in `PROGRESS.md`, and say so in the PR.
+- **Keep fork-only things apart:** fork-only files (the arm64 workflow,
+  `packaging/linux-arm64`, `bundled.rs`, `nexus.rs`) stay out of branches meant
+  for upstream. Branches for upstream are cut from `upstream/main`.
+- **Dependencies:** add only what the change needs, and commit `Cargo.lock`
+  with `Cargo.toml`. These two files conflict easily, so keep dependency lines
+  where they are.
+- `PROGRESS.md` entries go at the top as the file requires, so they conflict
+  on most merges. Resolve by keeping both sides, newest first.
+
 ## Target platform & toolchain
 
 - Primary target: `x86_64-pc-windows-msvc` (Windows 10/11).

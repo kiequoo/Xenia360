@@ -44,6 +44,7 @@ struct RunningGame {
 }
 
 /// Shared, thread-safe application state.
+mod launch;
 mod update;
 
 struct UiState {
@@ -52,6 +53,8 @@ struct UiState {
     xs_game: Option<i64>,
     /// The option (index into xenia_options::OPTIONS) the value entry edits.
     value_edit: Option<usize>,
+    /// The value entry is editing the SteamGridDB key.
+    key_edit: bool,
     cache: Cache,
     settings: AppSettings,
     /// Master game list (alphabetical by title).
@@ -128,6 +131,50 @@ impl UiState {
     }
 }
 
+/// The settings as the dashboard (and `--launch`) run with them: the saved
+/// executable if it still works, else a detected or pinned one.
+fn prepare_settings(cache: &Cache, mut settings: AppSettings, data_dir: &Path) -> AppSettings {
+    // Prefer the saved executable. If it is unavailable, look for a portable
+    // installation, including builds downloaded by the dashboard itself.
+    if settings.xenia_path.as_deref().is_some_and(emulator::detect::is_edge) {
+        settings.edge_path = settings.xenia_path.take();
+        settings.active_build = Build::Edge;
+        let _ = settings.save(cache);
+    }
+    let bundled = emulator::bundled::path();
+    if emulator::nexus::ACTIVE && bundled.is_none() {
+        // Xenia Nexus is the only emulator here, and downloads land in the Edge slot.
+        settings.active_build = Build::Edge;
+        settings.xenia_path = None;
+    }
+    let detect: &[Build] = if let Some(path) = bundled {
+        emulator::bundled::pin(&mut settings, path);
+        let _ = settings.save(cache);
+        &[]
+    } else if emulator::nexus::ACTIVE {
+        &[Build::Edge]
+    } else {
+        &[Build::Canary, Build::Edge]
+    };
+    for &build in detect {
+        if settings.build_path(build).is_some_and(emulator::detect::is_launchable) {
+            continue;
+        }
+        let found = match build {
+            Build::Canary => emulator::detect::detect_xenia(&[data_dir.join("xenia")]),
+            Build::Edge => emulator::detect::detect_edge(),
+        };
+        if let Some(path) = found {
+            eprintln!("xenia360: auto-detected {} at {}", build.label(), path.display());
+            settings.set_build(build, path, InstalledBuild::default());
+            let _ = settings.save(cache);
+        }
+    }
+    settings
+}
+
+pub use launch::{requested as launch_requested, run as run_launch};
+
 pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     ui.set_native_controller_supported(cfg!(any(windows, target_os = "linux")));
     // Console-style: borderless fullscreen.
@@ -161,45 +208,10 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     ui.set_ui_sounds(crate::sound::level_name(settings.ui_sounds).into());
     crate::sound::init(settings.ui_sounds);
 
-    // Prefer the saved executable. If it is unavailable, look for a portable
-    // installation, including builds downloaded by the dashboard itself.
-    let mut settings = settings;
-    if settings.xenia_path.as_deref().is_some_and(emulator::detect::is_edge) {
-        settings.edge_path = settings.xenia_path.take();
-        settings.active_build = Build::Edge;
-        let _ = settings.save(&cache);
-    }
     let bundled = emulator::bundled::path();
     ui.set_bundled_emulator(bundled.is_some());
     ui.set_edge_only(emulator::nexus::edge_only());
-    if emulator::nexus::ACTIVE && bundled.is_none() {
-        // Xenia Nexus is the only emulator here, and downloads land in the Edge slot.
-        settings.active_build = Build::Edge;
-        settings.xenia_path = None;
-    }
-    let detect: &[Build] = if let Some(path) = bundled {
-        emulator::bundled::pin(&mut settings, path);
-        let _ = settings.save(&cache);
-        &[]
-    } else if emulator::nexus::ACTIVE {
-        &[Build::Edge]
-    } else {
-        &[Build::Canary, Build::Edge]
-    };
-    for &build in detect {
-        if settings.build_path(build).is_some_and(emulator::detect::is_launchable) {
-            continue;
-        }
-        let found = match build {
-            Build::Canary => emulator::detect::detect_xenia(&[data_dir.join("xenia")]),
-            Build::Edge => emulator::detect::detect_edge(),
-        };
-        if let Some(path) = found {
-            eprintln!("xenia360: auto-detected {} at {}", build.label(), path.display());
-            settings.set_build(build, path, InstalledBuild::default());
-            let _ = settings.save(&cache);
-        }
-    }
+    let settings = prepare_settings(&cache, settings, &data_dir);
     sync_build_settings(&ui, &settings);
 
     // One-time artwork quality pass: caches written before the Lanczos
@@ -242,6 +254,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         self_update: Default::default(),
         xs_game: None,
         value_edit: None,
+        key_edit: false,
         rt,
     }));
 
@@ -257,6 +270,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     refresh_library(&ui, &state);
     refresh_game_info(&ui, &state, false);
     refresh_steam_status(&ui, &state);
+    refresh_steamgriddb_status(&ui, &state);
     refresh_gamerscore(&ui, &state);
     load_gamerpic_gallery(&ui, &state);
     // Fill in metadata/artwork for anything pending (offline-safe: failures
@@ -662,7 +676,7 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
         return;
     }
 
-    // Game page: focus 0 PLAY, 1 FAVORITE, 2 ARTWORK, then the rows of the
+    // Game page: focus 0 PLAY, 1 FAVORITE, 2 ARTWORK, 3 STEAM, then the rows of the
     // open tab's grid (see DetailsLayout). Opening lands on PLAY. Left/Right
     // walk the actions; Down enters the tab's grid, where the arrows move
     // and Up from the top line returns to the actions. LB/RB switch tabs.
@@ -1068,7 +1082,9 @@ fn close_search_clear(ui: &AppWindow, state: &Shared) {
 fn cancel_text_input(ui: &AppWindow, state: &Shared) {
     if ui.get_value_open() {
         ui.set_value_open(false);
-        state.lock().unwrap().value_edit = None;
+        let mut st = state.lock().unwrap();
+        st.value_edit = None;
+        st.key_edit = false;
     } else if ui.get_profile_open() {
         if !ui.get_profile_busy() {
             ui.set_profile_open(false);
@@ -1178,7 +1194,7 @@ const KB_DONE: i32 = 44;
 // 1 opens the Xenia settings page (2-6 and 15-17 were its rows once).
 // 20 adds or removes the Steam shortcut.
 // 25 updates Xenia360 itself.
-const SETTINGS_ORDER: [i32; 18] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 25];
+const SETTINGS_ORDER: [i32; 19] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 26, 7, 8, 9, 10, 19, 24, 25];
 
 /// Flat keyboard index → (row, column).
 fn kb_locate(index: i32) -> (usize, usize) {
@@ -1406,6 +1422,7 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
         23 => open_gamerpic_picker(ui, state),
         24 => cycle_ui_sounds(ui, state),
         25 => update::activate(ui, state),
+        26 => open_steamgriddb_key(ui, state),
         _ => {}
     }
 }
@@ -1422,10 +1439,10 @@ fn details_nav(layout: DetailsLayout, tab: i32, focus: i32, ev: ControllerEvent)
     let (first, len, cols) = layout.tab_grid(tab);
     if !(first..first + len).contains(&focus) {
         // On the action buttons (or a stale index from another tab).
-        let action = focus.clamp(0, 2);
+        let action = focus.clamp(0, ACTIONS - 1);
         return match ev {
             ControllerEvent::Left => (action - 1).max(0),
-            ControllerEvent::Right => (action + 1).min(2),
+            ControllerEvent::Right => (action + 1).min(ACTIONS - 1),
             ControllerEvent::Down if len > 0 => first,
             _ => action,
         };
@@ -1466,7 +1483,7 @@ fn details_switch_tab(ui: &AppWindow, state: &Shared, tab: i32) {
     if tab == ACHIEVEMENTS_TAB {
         load_achievements(ui, state);
     }
-    if ui.get_details_focus() > 2 {
+    if ui.get_details_focus() >= ACTIONS {
         let (first, len, _) = details_layout(ui).tab_grid(tab);
         ui.set_details_focus(if len > 0 { first } else { 0 });
     }
@@ -1738,7 +1755,7 @@ impl DetailsLayout {
         }
     }
     fn patch0(self) -> i32 {
-        3 + self.settings
+        ACTIONS + self.settings
     }
     fn content0(self) -> i32 {
         self.patch0() + self.patches
@@ -1753,7 +1770,7 @@ impl DetailsLayout {
     /// numbers GamePage's DetailGrid uses).
     fn tab_grid(self, tab: i32) -> (i32, i32, i32) {
         match tab {
-            1 => (3, self.patch0() - 3, 3),
+            1 => (ACTIONS, self.patch0() - ACTIONS, 3),
             2 => (self.patch0(), self.patches, 3),
             3 => (self.content0(), self.content, 2),
             4 => (self.saves0(), self.saves, 2),
@@ -1763,12 +1780,17 @@ impl DetailsLayout {
     }
 }
 
+/// The game page's action buttons (Play, Favorite, Artwork, Steam): the focus
+/// indices before the open tab's rows.
+const ACTIONS: i32 = 4;
+
 /// What a game-page focus index refers to.
 #[derive(Debug, PartialEq, Eq)]
 enum DetailsRow {
     Play,
     Favorite,
     Artwork,
+    Steam,
     /// Index into emulator::config::setting_order().
     Setting(i32),
     Patch(i32),
@@ -1783,7 +1805,8 @@ impl DetailsLayout {
             0 => DetailsRow::Play,
             1 => DetailsRow::Favorite,
             2 => DetailsRow::Artwork,
-            f if (3..self.patch0()).contains(&f) => DetailsRow::Setting(f - 3),
+            3 => DetailsRow::Steam,
+            f if (ACTIONS..self.patch0()).contains(&f) => DetailsRow::Setting(f - ACTIONS),
             f if (self.patch0()..self.content0()).contains(&f) => DetailsRow::Patch(f - self.patch0()),
             f if (self.content0()..self.saves0()).contains(&f) => DetailsRow::Content(f - self.content0()),
             f if (self.saves0()..self.end()).contains(&f) => DetailsRow::Save(f - self.saves0()),
@@ -1813,6 +1836,7 @@ fn details_activate(ui: &AppWindow, state: &Shared, focus: i32) {
             let w = ui.as_weak();
             do_import_cover(ui.get_selected_index(), &w, state);
         }
+        DetailsRow::Steam => steam_game(ui, state, ui.get_selected_index() as usize),
         DetailsRow::Setting(row) => cycle_override(ui, state, row),
         DetailsRow::Patch(i) => patch_toggle(ui, state, i),
         DetailsRow::Content(i) => content_activate(ui, state, i),
@@ -1828,21 +1852,22 @@ mod details_layout_tests {
     #[test]
     fn focus_indices_map_to_each_group() {
         let layout = DetailsLayout { settings: 15, patches: 2, content: 3, saves: 1, achievements: 7 };
-        let rows: Vec<DetailsRow> = (0..=25).map(|f| layout.row(f)).collect();
+        let rows: Vec<DetailsRow> = (0..=26).map(|f| layout.row(f)).collect();
         assert_eq!(rows[0], DetailsRow::Play);
-        assert_eq!(rows[3], DetailsRow::Setting(0));
-        assert_eq!(rows[10], DetailsRow::Setting(7));
-        assert_eq!(rows[11], DetailsRow::Setting(8), "first tweak");
-        assert_eq!(rows[17], DetailsRow::Setting(14), "last tweak");
-        assert_eq!(rows[18], DetailsRow::Patch(0));
-        assert_eq!(rows[20], DetailsRow::Content(0));
-        assert_eq!(rows[22], DetailsRow::Content(2));
-        assert_eq!(rows[23], DetailsRow::Save(0));
-        assert_eq!(rows[24], DetailsRow::None);
+        assert_eq!(rows[3], DetailsRow::Steam);
+        assert_eq!(rows[4], DetailsRow::Setting(0));
+        assert_eq!(rows[11], DetailsRow::Setting(7));
+        assert_eq!(rows[12], DetailsRow::Setting(8), "first tweak");
+        assert_eq!(rows[18], DetailsRow::Setting(14), "last tweak");
+        assert_eq!(rows[19], DetailsRow::Patch(0));
+        assert_eq!(rows[21], DetailsRow::Content(0));
+        assert_eq!(rows[23], DetailsRow::Content(2));
+        assert_eq!(rows[24], DetailsRow::Save(0));
+        assert_eq!(rows[25], DetailsRow::None);
         // Empty groups collapse: content straight after the tweaks.
         let bare = DetailsLayout { settings: 15, patches: 0, content: 1, saves: 0, achievements: 0 };
-        assert_eq!(bare.row(18), DetailsRow::Content(0));
-        assert_eq!(bare.row(19), DetailsRow::None);
+        assert_eq!(bare.row(19), DetailsRow::Content(0));
+        assert_eq!(bare.row(20), DetailsRow::None);
     }
 
     #[test]
@@ -1869,34 +1894,37 @@ mod details_layout_tests {
     fn tab_grids_navigate_and_return_to_actions() {
         use ControllerEvent::*;
         let layout = DetailsLayout { settings: 15, patches: 2, content: 3, saves: 1, achievements: 7 };
-        assert_eq!(layout.tab_grid(1), (3, 15, 3));
-        assert_eq!(layout.tab_grid(2), (18, 2, 3));
-        assert_eq!(layout.tab_grid(3), (20, 3, 2));
-        assert_eq!(layout.tab_grid(4), (23, 1, 2));
-        assert_eq!(layout.tab_grid(5), (24, 7, 3));
-        assert_eq!(layout.row(25), DetailsRow::None, "achievements have no action");
-        assert_eq!(details_nav(layout, 5, 24, Down), 27);
-        assert_eq!(details_nav(layout, 5, 27, Down), 30);
-        // Actions: Left/Right walk Play/Favorite/Artwork, clamped.
+        assert_eq!(layout.tab_grid(1), (4, 15, 3));
+        assert_eq!(layout.tab_grid(2), (19, 2, 3));
+        assert_eq!(layout.tab_grid(3), (21, 3, 2));
+        assert_eq!(layout.tab_grid(4), (24, 1, 2));
+        assert_eq!(layout.tab_grid(5), (25, 7, 3));
+        assert_eq!(layout.row(26), DetailsRow::None, "achievements have no action");
+        assert_eq!(details_nav(layout, 5, 25, Down), 28);
+        assert_eq!(details_nav(layout, 5, 28, Down), 31);
+        // Actions: Left/Right walk Play/Favorite/Artwork/Steam, clamped.
         assert_eq!(details_nav(layout, 1, 0, Left), 0);
         assert_eq!(details_nav(layout, 1, 1, Right), 2);
-        assert_eq!(details_nav(layout, 1, 2, Right), 2);
+        assert_eq!(details_nav(layout, 1, 2, Right), 3, "Artwork to Steam");
+        assert_eq!(details_nav(layout, 1, 3, Right), 3, "Steam is the last action");
+        assert_eq!(details_nav(layout, 1, 3, Left), 2);
         // Down enters the tab's grid; Overview has none.
-        assert_eq!(details_nav(layout, 1, 1, Down), 3);
+        assert_eq!(details_nav(layout, 1, 1, Down), 4);
+        assert_eq!(details_nav(layout, 1, 3, Down), 4);
         assert_eq!(details_nav(layout, 0, 1, Down), 1);
         // Settings grid: 15 rows in 3 columns.
-        assert_eq!(details_nav(layout, 1, 3, Right), 4);
-        assert_eq!(details_nav(layout, 1, 5, Right), 5, "right edge");
-        assert_eq!(details_nav(layout, 1, 3, Left), 3, "left edge");
-        assert_eq!(details_nav(layout, 1, 4, Down), 7);
-        assert_eq!(details_nav(layout, 1, 7, Up), 4);
-        assert_eq!(details_nav(layout, 1, 4, Up), 0, "top line returns to PLAY");
-        assert_eq!(details_nav(layout, 1, 17, Down), 17, "last line");
+        assert_eq!(details_nav(layout, 1, 4, Right), 5);
+        assert_eq!(details_nav(layout, 1, 6, Right), 6, "right edge");
+        assert_eq!(details_nav(layout, 1, 4, Left), 4, "left edge");
+        assert_eq!(details_nav(layout, 1, 5, Down), 8);
+        assert_eq!(details_nav(layout, 1, 8, Up), 5);
+        assert_eq!(details_nav(layout, 1, 5, Up), 0, "top line returns to PLAY");
+        assert_eq!(details_nav(layout, 1, 18, Down), 18, "last line");
         // Updates & DLC: 3 rows in 2 columns; Down from col 2 lands on row 3.
-        assert_eq!(details_nav(layout, 3, 21, Down), 22);
-        assert_eq!(details_nav(layout, 3, 22, Right), 22);
+        assert_eq!(details_nav(layout, 3, 22, Down), 23);
+        assert_eq!(details_nav(layout, 3, 23, Right), 23);
         // A stale focus from another tab falls back onto the actions.
-        assert_eq!(details_nav(layout, 2, 10, Right), 2);
+        assert_eq!(details_nav(layout, 2, 10, Right), 3);
     }
 
     #[test]
@@ -1994,6 +2022,8 @@ mod details_layout_tests {
 enum Confirm {
     RemoveContent(emulator::content::Installed),
     RemoveSteamShortcut,
+    RemoveSteamGame { path: String },
+    AllowSteamDebugging,
     RestoreSaves { title_id: String, backup: emulator::saves::Backup },
     ImportSaves { title_id: String, path: PathBuf },
     ReplaceProfile(PathBuf),
@@ -2861,6 +2891,7 @@ fn backup_saves(ui: &AppWindow, state: &Shared, title_id: String, report: bool) 
 fn refresh_steam_status(ui: &AppWindow, state: &Shared) {
     let rt = state.lock().unwrap().rt.clone();
     let weak = ui.as_weak();
+    let state = Arc::clone(state);
     rt.spawn_blocking(move || {
         use crate::steam::Status;
         let text = match crate::steam::status() {
@@ -2870,13 +2901,22 @@ fn refresh_steam_status(ui: &AppWindow, state: &Shared) {
             Some(Ok(Status::Added { artwork: false, .. })) => "Add artwork",
             Some(Ok(Status::Added { artwork: true, .. })) => "In Steam",
         };
-        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_steam_status(text.into()));
+        let games = crate::steam::games_in_steam();
+        let changed = std::mem::replace(&mut *STEAM_GAMES.lock().unwrap(), games.clone()) != games;
+        let state = Arc::clone(&state);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_steam_status(text.into());
+            // The game pages' Steam rows follow.
+            if changed {
+                apply_filter(&ui, &state);
+            }
+        });
     });
 }
 
-/// Settings row 20: add Xenia360 to Steam, or offer to remove it. Steam
-/// rewrites its shortcut list when it exits, so this waits for Steam to be
-/// closed (see steam.rs).
+/// Settings row 20: add Xenia360 to Steam, or offer to remove it. With Steam
+/// closed this edits its shortcut file; with Steam running it uses Steam's own
+/// client when remote debugging is on (see steam/).
 fn steam_shortcut(ui: &AppWindow, state: &Shared) {
     if crate::steam::steam_root().is_none() {
         ui.set_status_message("Steam isn't installed for this user".into());
@@ -2885,10 +2925,6 @@ fn steam_shortcut(ui: &AppWindow, state: &Shared) {
     // Artwork alone doesn't touch the shortcut list, so Steam may be running.
     if let Some(Ok(crate::steam::Status::Added { appid, artwork: false })) = crate::steam::status() {
         steam_artwork(ui, state, appid);
-        return;
-    }
-    if crate::steam::steam_running() {
-        ui.set_status_message("Close Steam first: it rewrites its shortcut list when it exits".into());
         return;
     }
     match crate::steam::status() {
@@ -2904,56 +2940,164 @@ fn steam_shortcut(ui: &AppWindow, state: &Shared) {
     }
 }
 
+/// Armada OS runs a game's Steam launch options through this wrapper, which
+/// applies the per-game settings its plugins (Vela, performance profiles) add.
+const ARMADA_GAME_LAUNCH: &str = "/usr/libexec/armada/armada-game-launch";
+
+/// The program a Steam shortcut starts: inside an AppImage the running binary
+/// sits in a temporary mount, so it names the AppImage itself.
+fn steam_exe() -> Result<PathBuf, String> {
+    match std::env::var_os("APPIMAGE") {
+        Some(appimage) => Ok(PathBuf::from(appimage)),
+        None => std::env::current_exe().map_err(|e| format!("Could not locate Xenia360: {e}")),
+    }
+}
+
+/// Games Xenia360 has added to Steam, by path (read on a worker thread).
+static STEAM_GAMES: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// What adding told: where it went and what didn't go.
+fn added_message(what: &str, added: &crate::steam::Added) -> String {
+    let verb = if added.replaced { "updated in" } else { "added to" };
+    let when = if added.live { "It's in your library now" } else { "Start Steam to find it in your library" };
+    let art = added.artwork_error.as_ref().map(|e| format!(" (artwork not added: {e})")).unwrap_or_default();
+    format!("{what} {verb} Steam. {when}.{art}")
+}
+
+/// Steam is running without remote debugging: say how to allow shortcuts, and
+/// make the one change that does (the marker Steam reads at its start).
+fn steam_needs_debugging(ui: &AppWindow, state: &Shared) {
+    let Some(root) = crate::steam::steam_root() else { return };
+    if crate::steam::live::debugging_enabled(&root) {
+        ui.set_status_message("Restart Steam to allow shortcuts while it runs, or close it and try again".into());
+        return;
+    }
+    ask_confirm(
+        ui,
+        state,
+        "Allow shortcuts while Steam runs?".into(),
+        "Steam needs a restart once for this. Or close Steam and try again.".into(),
+        Confirm::AllowSteamDebugging,
+    );
+}
+
 fn steam_edit(ui: &AppWindow, state: &Shared, add: bool) {
+    use crate::steam::{self, Artwork, Registry, Spec};
     let rt = state.lock().unwrap().rt.clone();
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     rt.spawn_blocking(move || {
-        let result = (|| -> Result<String, String> {
-            if crate::steam::steam_running() {
-                return Err("Close Steam first: it rewrites its shortcut list when it exits".into());
-            }
-            let steam = crate::steam::steam_root().ok_or("Steam isn't installed for this user")?;
-            let account = crate::steam::account_dir(&steam)?;
-            let file = crate::steam::shortcuts_file(&account);
-            let mut appid = None;
+        let result = (|| -> Result<String, steam::Error> {
+            let exe = steam_exe()?;
+            let icon = steam_icon();
+            let spec = Spec::dashboard(&exe, icon.as_deref());
+            let mut registry = Registry::load();
             if add {
-                // Inside an AppImage the running binary sits in a temporary
-                // mount, so the shortcut has to name the AppImage itself.
-                let exe = match std::env::var_os("APPIMAGE") {
-                    Some(appimage) => PathBuf::from(appimage),
-                    None => std::env::current_exe().map_err(|e| format!("Could not locate Xenia360: {e}"))?,
-                };
-                let icon = steam_icon();
-                let replaced = crate::steam::edit_file(&file, |root| {
-                    let replaced = crate::steam::upsert(root, crate::steam::shortcut_entry(&exe, icon.as_deref()))?;
-                    appid = crate::steam::our_appid(root);
-                    Ok(replaced)
-                })?;
-                // The shortcut is in; artwork is a bonus, so its failure is only reported.
-                let art = appid.map(|id| crate::steam::write_artwork(&account, id));
-                let note = match art {
-                    Some(Err(e)) => format!(" (artwork not added: {e})"),
-                    _ => String::new(),
-                };
-                Ok(if replaced {
-                    format!("Steam shortcut updated. Start Steam to use it.{note}")
-                } else {
-                    format!("Added to Steam with its artwork. Start Steam to find Xenia360 in your library.{note}")
-                })
-            } else {
-                crate::steam::edit_file(&file, |root| {
-                    appid = crate::steam::our_appid(root);
-                    crate::steam::remove(root)
-                })?;
-                if let Some(id) = appid {
-                    crate::steam::remove_artwork(&account, id);
+                let added = steam::add(&spec, &Artwork::dashboard(), None)?;
+                if added.live {
+                    registry.insert(steam::DASHBOARD_KEY, added.appid, &spec.launch_options);
+                    let _ = registry.save();
                 }
+                Ok(added_message("Xenia360", &added))
+            } else {
+                steam::remove_spec(&spec, &Artwork::dashboard(), registry.appid(steam::DASHBOARD_KEY))?;
+                registry.remove(steam::DASHBOARD_KEY);
+                let _ = registry.save();
                 Ok("Removed from Steam".into())
             }
         })();
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_status_message(result.unwrap_or_else(|e| e).into());
+            match result {
+                Ok(message) => ui.set_status_message(message.into()),
+                Err(steam::Error::NeedsDebugging) => steam_needs_debugging(&ui, &state),
+                Err(e) => ui.set_status_message(e.to_string().into()),
+            }
+            refresh_steam_status(&ui, &state);
+        });
+    });
+}
+
+/// The Steam row of a game's Game settings tab: add the game to Steam as its
+/// own shortcut, or offer to remove it.
+fn steam_game(ui: &AppWindow, state: &Shared, view_index: usize) {
+    let (row, in_steam) = {
+        let st = state.lock().unwrap();
+        let Some(&at) = st.view.get(view_index) else { return };
+        let row = st.rows[at].clone();
+        let in_steam = STEAM_GAMES.lock().unwrap().contains(&row.path);
+        (row, in_steam)
+    };
+    if crate::steam::steam_root().is_none() {
+        ui.set_status_message("Steam isn't installed for this user".into());
+        return;
+    }
+    if in_steam {
+        ask_confirm(
+            ui,
+            state,
+            format!("Remove {} from Steam?", display_title(&row)),
+            "Its Steam settings go with it. Steam's shortcut list is backed up first.".into(),
+            Confirm::RemoveSteamGame { path: row.path.clone() },
+        );
+        return;
+    }
+    steam_game_edit(ui, state, row, true);
+}
+
+/// The shortcut for one game: Steam starts Xenia360 with `--launch`.
+fn game_spec(row: &GameRow) -> Result<crate::steam::Spec, String> {
+    let exe = steam_exe()?;
+    let icon = steam_icon();
+    let wrapper = cfg!(target_os = "linux").then(|| Path::new(ARMADA_GAME_LAUNCH).is_file()).unwrap_or(false);
+    Ok(crate::steam::Spec::game(
+        &display_title(row),
+        &exe,
+        icon.as_deref(),
+        Path::new(&row.path),
+        wrapper.then_some(ARMADA_GAME_LAUNCH),
+    ))
+}
+
+fn steam_game_edit(ui: &AppWindow, state: &Shared, row: GameRow, add: bool) {
+    use crate::steam::{self, Artwork, Registry};
+    let rt = state.lock().unwrap().rt.clone();
+    let weak = ui.as_weak();
+    let state = Arc::clone(state);
+    let title = display_title(&row);
+    let sgdb_key = crate::steam::grid::key(state.lock().unwrap().settings.steamgriddb_key.as_deref());
+    ui.set_status_message(if add { format!("Adding {title} to Steam…") } else { format!("Removing {title} from Steam…") }.into());
+    rt.spawn_blocking(move || {
+        let result = (|| -> Result<String, steam::Error> {
+            let spec = game_spec(&row)?;
+            let mut art = Artwork::game(row.cover_path.as_deref().map(Path::new), row.background_path.as_deref().map(Path::new));
+            let mut registry = Registry::load();
+            if add {
+                // SteamGridDB's artwork where it has some; the library's elsewhere.
+                if let Some(key) = &sgdb_key
+                    && let Ok(found) = steam::grid::artwork(key, &title)
+                {
+                    steam::grid::remember(&row.path, &found);
+                    art.overlay(found);
+                }
+                let added = steam::add(&spec, &art, None)?;
+                registry.insert(&row.path, added.appid, &spec.launch_options);
+                registry.save()?;
+                Ok(added_message(&title, &added))
+            } else {
+                art.overlay(steam::grid::recall(&row.path));
+                steam::remove_spec(&spec, &art, registry.appid(&row.path))?;
+                steam::grid::forget(&row.path);
+                registry.remove(&row.path);
+                registry.save()?;
+                Ok(format!("{title} removed from Steam"))
+            }
+        })();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            match result {
+                Ok(message) => ui.set_status_message(message.into()),
+                Err(steam::Error::NeedsDebugging) => steam_needs_debugging(&ui, &state),
+                Err(e) => ui.set_status_message(e.to_string().into()),
+            }
             refresh_steam_status(&ui, &state);
         });
     });
@@ -2995,9 +3139,32 @@ fn steam_icon() -> Option<PathBuf> {
 }
 
 fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
-    if let Confirm::RemoveSteamShortcut = action {
-        steam_edit(ui, state, false);
-        return;
+    match action {
+        Confirm::RemoveSteamShortcut => {
+            steam_edit(ui, state, false);
+            return;
+        }
+        Confirm::RemoveSteamGame { path, .. } => {
+            let row = {
+                let st = state.lock().unwrap();
+                st.rows.iter().find(|r| r.path == path).cloned()
+            };
+            if let Some(row) = row {
+                steam_game_edit(ui, state, row, false);
+            }
+            return;
+        }
+        Confirm::AllowSteamDebugging => {
+            ui.set_status_message(
+                match crate::steam::steam_root().ok_or_else(|| "Steam isn't installed for this user".to_string()).and_then(|root| crate::steam::live::enable_debugging(&root)) {
+                    Ok(_) => "Allowed. Restart Steam, then add the shortcut again".to_string(),
+                    Err(e) => e,
+                }
+                .into(),
+            );
+            return;
+        }
+        _ => {}
     }
     if blocked_while_running(ui, state) {
         return;
@@ -3015,7 +3182,7 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
     let state = Arc::clone(state);
     match action {
         // Handled above, before the running-game check.
-        Confirm::RemoveSteamShortcut => {}
+        Confirm::RemoveSteamShortcut | Confirm::RemoveSteamGame { .. } | Confirm::AllowSteamDebugging => {}
         Confirm::UpdateXenia360(rel) => update::install(ui, &state, rel),
         Confirm::RemoveContent(item) => {
             let name = item.name();
@@ -3666,6 +3833,10 @@ fn value_submit(ui: &AppWindow, state: &Shared) {
         return;
     }
     let text = ui.get_value_text().to_string();
+    if state.lock().unwrap().key_edit {
+        save_steamgriddb_key(ui, state, &text);
+        return;
+    }
     let result = {
         let mut st = state.lock().unwrap();
         let Some(i) = st.value_edit else {
@@ -3686,6 +3857,38 @@ fn value_submit(ui: &AppWindow, state: &Shared) {
     };
     ui.set_value_open(false);
     xs_after_save(ui, state, result);
+}
+
+/// Settings › SteamGridDB key: type the key on the on-screen keyboard (the
+/// value entry). An empty entry removes it.
+fn open_steamgriddb_key(ui: &AppWindow, state: &Shared) {
+    let current = {
+        let mut st = state.lock().unwrap();
+        st.key_edit = true;
+        st.settings.steamgriddb_key.clone().unwrap_or_default()
+    };
+    ui.set_value_title("SteamGridDB API key".into());
+    ui.set_value_text(current.into());
+    ui.set_value_message("Free at steamgriddb.com › Preferences › API · used for a game's Steam artwork, including a wide capsule with its name".into());
+    ui.set_value_open(true);
+}
+
+fn save_steamgriddb_key(ui: &AppWindow, state: &Shared, text: &str) {
+    {
+        let mut st = state.lock().unwrap();
+        st.key_edit = false;
+        st.settings.steamgriddb_key = Some(text.trim().to_string()).filter(|k| !k.is_empty());
+        if let Err(e) = st.settings.save(&st.cache) {
+            eprintln!("xenia360: settings save failed: {e}");
+        }
+    }
+    ui.set_value_open(false);
+    refresh_steamgriddb_status(ui, state);
+}
+
+fn refresh_steamgriddb_status(ui: &AppWindow, state: &Shared) {
+    let configured = state.lock().unwrap().settings.steamgriddb_key.clone();
+    ui.set_sgdb_status(crate::steam::grid::key_source(configured.as_deref()).into());
 }
 
 /// Whether the on-screen keyboard is up (search, profile name or a value).
@@ -4273,7 +4476,7 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
             // focus inside the open tab's grid, or on PLAY when it emptied.
             let (first, len, _) = layout.tab_grid(ui.get_details_tab());
             let focus = ui.get_details_focus();
-            if focus > 2 && focus >= first + len {
+            if focus >= ACTIONS && focus >= first + len {
                 ui.set_details_focus(if len > 0 { first + len - 1 } else { 0 });
             }
         }
@@ -4403,6 +4606,7 @@ fn game_entry_from_row(
         icon: if cover.is_none() { game_icon(row) } else { None }.unwrap_or_default(),
         cover: cover.unwrap_or_default(),
         favorite: row.favorite,
+        steam: STEAM_GAMES.lock().unwrap().contains(&row.path),
         compatibility: row.compatibility.clone().unwrap_or_else(|| "Unknown".into()).into(),
         developer: row.developer.clone().unwrap_or_default().into(),
         genre: row.genre.clone().unwrap_or_default().into(),
@@ -4808,22 +5012,11 @@ fn known_options(build: Build, exe: &Path, portable_root: Option<&Path>) -> Opti
     emulator::config::config_keys(&std::fs::read_to_string(&config).ok()?)
 }
 
-fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
-    let idx = view_index as usize;
-    let (row, settings) = {
-        let st = state.lock().unwrap();
-        if st.running.is_some() {
-            drop(st);
-            crate::sound::play(Sfx::Error);
-            ui.set_status_message("A game is already running".into());
-            return;
-        }
-        if idx >= st.view.len() {
-            return;
-        }
-        (st.rows[st.view[idx]].clone(), st.settings.clone())
-    };
-
+/// The command that starts `row` in Xenia (emulator, storage, offline
+/// profile and per-game options as the game's page has them), with the
+/// emulator's path and which build it is. The error is the reason, worded for
+/// the screen.
+fn game_command(row: &GameRow, settings: &AppSettings) -> Result<(Command, PathBuf, Build), String> {
     // The game's own emulator choice, else the global one.
     let chosen = emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator()
         .filter(|_| !emulator::nexus::edge_only());
@@ -4832,30 +5025,23 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
     let xenia = match xenia {
         Some(p) if emulator::detect::is_launchable(&p) => p,
         Some(p) if p.is_file() => {
-            crate::sound::play(Sfx::Error);
-            ui.set_status_message("Xenia lacks execute permission. Choose or download an executable in Settings.".into());
-            return;
+            return Err("Xenia lacks execute permission. Choose or download an executable in Settings.".into());
         }
         _ => {
-            crate::sound::play(Sfx::Error);
-            let message = if chosen.is_some() {
+            return Err(if chosen.is_some() {
                 format!(
                     "This game is set to {}, which isn't installed. Install it in Settings, or set the game's Emulator to Default.",
                     build.label()
                 )
             } else {
                 format!("{} is missing. Install it in Settings.", build.label())
-            };
-            ui.set_status_message(message.into());
-            return;
+            });
         }
     };
 
     let game_path = PathBuf::from(&row.path);
     if !game_path.exists() {
-        crate::sound::play(Sfx::Error);
-            ui.set_status_message("Game file is missing — try rescanning".into());
-        return;
+        return Err("Game file is missing — try rescanning".into());
     }
 
     // Verified invocation (xenia-canary source, commit 47c5fe5):
@@ -4871,10 +5057,7 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
         let storage = settings.storage_override(build);
         let paths = match emulator::profile::storage_paths(build, storage.as_deref()) {
             Ok(paths) => Some(paths),
-            Err(error) if managed_portable.is_some() => {
-                ui.set_status_message(error.into());
-                return;
-            }
+            Err(error) if managed_portable.is_some() => return Err(error),
             Err(error) => {
                 eprintln!("xenia360: could not locate the selected profile: {error}");
                 None
@@ -4927,6 +5110,33 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    Ok((cmd, xenia, build))
+}
+
+fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
+    let idx = view_index as usize;
+    let (row, settings) = {
+        let st = state.lock().unwrap();
+        if st.running.is_some() {
+            drop(st);
+            crate::sound::play(Sfx::Error);
+            ui.set_status_message("A game is already running".into());
+            return;
+        }
+        if idx >= st.view.len() {
+            return;
+        }
+        (st.rows[st.view[idx]].clone(), st.settings.clone())
+    };
+
+    let (mut cmd, xenia, _build) = match game_command(&row, &settings) {
+        Ok(launch) => launch,
+        Err(message) => {
+            crate::sound::play(Sfx::Error);
+            ui.set_status_message(message.into());
+            return;
+        }
+    };
 
     // Xenia logs to stdout by default (`log_to_stdout`). Read it to learn the
     // game's module hashes, which decide the patch files Xenia applies.
@@ -5838,6 +6048,16 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
             do_toggle_favorite(&ui, &state, index);
         });
     }
+    {
+        let weak = weak.clone();
+        let state = Arc::clone(&state);
+        ui.on_steam_toggled(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if index >= 0 {
+                steam_game(&ui, &state, index as usize);
+            }
+        });
+    }
 
     // --- Details: manual artwork import (offline fallback) ------------------
     // Copies a local image into the artwork cache and points the game at it —
@@ -6141,6 +6361,37 @@ mod tests {
             overrides: None,
             module_hashes: vec![],
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_command_names_the_game_and_reports_why_it_cannot_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let xenia = dir.path().join("xenia_edge");
+        std::fs::write(&xenia, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&xenia, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let game = dir.path().join("game.iso");
+        std::fs::write(&game, b"x").unwrap();
+
+        let mut row = srow(1, None, 0, None);
+        row.path = game.to_string_lossy().into_owned();
+        let mut settings = AppSettings::default();
+        settings.active_build = Build::Edge;
+        settings.set_build(Build::Edge, xenia.clone(), InstalledBuild::default());
+
+        let (cmd, path, build) = game_command(&row, &settings).unwrap();
+        assert_eq!((path.as_path(), build), (xenia.as_path(), Build::Edge));
+        assert_eq!(cmd.get_program(), xenia.as_os_str());
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args[0], game.as_os_str(), "the game is the first argument");
+
+        // No emulator, and no game file: the reasons the screen shows.
+        let mut none = settings.clone();
+        none.set_build(Build::Edge, dir.path().join("missing"), InstalledBuild::default());
+        assert!(game_command(&row, &none).unwrap_err().contains("is missing. Install it in Settings"));
+        row.path = dir.path().join("gone.iso").to_string_lossy().into_owned();
+        assert_eq!(game_command(&row, &settings).unwrap_err(), "Game file is missing — try rescanning");
     }
 
     #[test]

@@ -16,9 +16,17 @@
 //! - `appid` is `crc32(exe + appname) | 0x80000000` as a signed 32-bit value,
 //!   with `exe` exactly as stored (quoted).
 //! - Steam rewrites the file when it exits and doesn't reload it while
-//!   running, so changes are only made while Steam is closed. Anything the
+//!   running, so the file is only edited while Steam is closed. Anything the
 //!   parser doesn't understand stops the change, so the file is never
 //!   rewritten with data lost.
+//!
+//! While Steam runs, shortcuts go through its own client instead (`live`).
+//! [`add`] and [`remove`] pick the way: the file when Steam is closed (always
+//! available, picked up at Steam's next start), the live client when it is
+//! running with remote debugging, and neither (a clear error) otherwise.
+
+pub mod grid;
+pub mod live;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -146,27 +154,104 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.display())
 }
 
-/// The entry for `exe` (fields as Steam ROM Manager writes them, with the
-/// name casing Steam itself uses).
-pub fn shortcut_entry(exe: &Path, icon: Option<&Path>) -> Kv {
-    let exe_q = quoted(exe);
-    let start = exe.parent().map(quoted).unwrap_or_default();
-    Kv::Obj(vec![
-        ("appid".into(), Kv::Int(shortcut_appid(&exe_q, APP_NAME))),
-        ("AppName".into(), Kv::Str(APP_NAME.into())),
-        ("Exe".into(), Kv::Str(exe_q)),
-        ("StartDir".into(), Kv::Str(start)),
-        ("icon".into(), Kv::Str(icon.map(|p| p.display().to_string()).unwrap_or_default())),
-        ("LaunchOptions".into(), Kv::Str(String::new())),
-        ("IsHidden".into(), Kv::Int(0)),
-        ("AllowDesktopConfig".into(), Kv::Int(1)),
-        ("AllowOverlay".into(), Kv::Int(1)),
-        ("tags".into(), Kv::Obj(Vec::new())),
-    ])
+/// A shortcut to put into Steam: Xenia360 itself, or one game started by
+/// `xenia360 --launch <game>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec {
+    pub name: String,
+    pub exe: PathBuf,
+    /// Steam's launch options (`%command%` is the executable).
+    pub launch_options: String,
+    pub icon: Option<PathBuf>,
 }
 
+impl Spec {
+    /// Xenia360's own entry.
+    pub fn dashboard(exe: &Path, icon: Option<&Path>) -> Spec {
+        Spec { name: APP_NAME.into(), exe: exe.to_path_buf(), launch_options: String::new(), icon: icon.map(Path::to_path_buf) }
+    }
+
+    /// One game: Steam starts Xenia360 with `--launch`, so Steam's per-game
+    /// settings and plugins (frame limit, TDP, Vela, controller layout) belong
+    /// to that game. `wrapper` is a launch-option prefix such as Armada OS's
+    /// `armada-game-launch`.
+    pub fn game(name: &str, exe: &Path, icon: Option<&Path>, game_path: &Path, wrapper: Option<&str>) -> Spec {
+        let launch = format!("{LAUNCH_FLAG} {}", shell_quote(&game_path.to_string_lossy()));
+        let launch_options = match wrapper {
+            Some(w) => format!("{w} %command% {launch}"),
+            None => launch,
+        };
+        Spec { name: name.into(), exe: exe.to_path_buf(), launch_options, icon: icon.map(Path::to_path_buf) }
+    }
+
+    /// The `appid` of the file entry.
+    #[cfg(test)]
+    pub fn appid(&self) -> i32 {
+        shortcut_appid(&quoted(&self.exe), &self.name)
+    }
+
+    /// The entry for `shortcuts.vdf` (fields as Steam ROM Manager writes
+    /// them, with the name casing Steam itself uses).
+    pub fn entry(&self) -> Kv {
+        let exe_q = quoted(&self.exe);
+        let start = self.exe.parent().map(quoted).unwrap_or_default();
+        Kv::Obj(vec![
+            ("appid".into(), Kv::Int(shortcut_appid(&exe_q, &self.name))),
+            ("AppName".into(), Kv::Str(self.name.clone())),
+            ("Exe".into(), Kv::Str(exe_q)),
+            ("StartDir".into(), Kv::Str(start)),
+            ("icon".into(), Kv::Str(self.icon.as_ref().map(|p| p.display().to_string()).unwrap_or_default())),
+            ("LaunchOptions".into(), Kv::Str(self.launch_options.clone())),
+            ("IsHidden".into(), Kv::Int(0)),
+            ("AllowDesktopConfig".into(), Kv::Int(1)),
+            ("AllowOverlay".into(), Kv::Int(1)),
+            ("tags".into(), Kv::Obj(Vec::new())),
+        ])
+    }
+}
+
+/// The flag that makes Xenia360 start one game and nothing else.
+pub const LAUNCH_FLAG: &str = "--launch";
+
+/// A launch-option argument Steam's shell reads as one word (Windows reads
+/// the options as a command line, where double quotes do it).
+fn shell_quote(text: &str) -> String {
+    if cfg!(windows) {
+        format!("\"{}\"", text.replace('"', "\\\""))
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// The entry Xenia360's own shortcut is stored as.
+#[cfg(test)]
+pub fn shortcut_entry(exe: &Path, icon: Option<&Path>) -> Kv {
+    Spec::dashboard(exe, icon).entry()
+}
+
+fn entry_appid(entry: &Kv) -> Option<i32> {
+    match entry.get("appid")? {
+        Kv::Int(id) => Some(*id),
+        _ => None,
+    }
+}
+
+fn launch_options(entry: &Kv) -> &str {
+    entry.str_field("launchoptions").unwrap_or("")
+}
+
+/// Xenia360's own entry (any executable path, as it may have moved).
 fn is_ours(entry: &Kv) -> bool {
-    entry.str_field("appname").is_some_and(|n| n == APP_NAME)
+    entry.str_field("appname").is_some_and(|n| n == APP_NAME) && !launch_options(entry).contains(LAUNCH_FLAG)
+}
+
+/// Is `entry` the shortcut `wanted` describes? Same appid, or the same
+/// launch options (a game whose executable moved), or both are Xenia360's own.
+fn same_shortcut(entry: &Kv, wanted: &Kv) -> bool {
+    let options = launch_options(wanted);
+    (is_ours(entry) && is_ours(wanted))
+        || (entry_appid(entry).is_some() && entry_appid(entry) == entry_appid(wanted))
+        || (options.contains(LAUNCH_FLAG) && launch_options(entry) == options)
 }
 
 fn shortcut_list(root: &mut Kv) -> Result<&mut Vec<(String, Kv)>, String> {
@@ -187,11 +272,11 @@ fn renumber(list: &mut [(String, Kv)]) {
     }
 }
 
-/// Add Xenia360's entry, or replace an earlier one (a moved executable
-/// included). Returns true when an entry was replaced.
+/// Add `entry`, or replace an earlier one for the same program (a moved
+/// executable included). Returns true when an entry was replaced.
 pub fn upsert(root: &mut Kv, entry: Kv) -> Result<bool, String> {
     let list = shortcut_list(root)?;
-    let replaced = match list.iter_mut().find(|(_, e)| is_ours(e)) {
+    let replaced = match list.iter_mut().find(|(_, e)| same_shortcut(e, &entry)) {
         Some((_, existing)) => {
             *existing = entry;
             true
@@ -205,15 +290,20 @@ pub fn upsert(root: &mut Kv, entry: Kv) -> Result<bool, String> {
     Ok(replaced)
 }
 
-/// Remove Xenia360's entry. Returns true when one was there.
+/// Remove Xenia360's own entry. Returns true when one was there.
+#[cfg(test)]
 pub fn remove(root: &mut Kv) -> Result<bool, String> {
+    remove_matching(root, &Spec::dashboard(Path::new(""), None).entry())
+}
+
+/// Remove the entry `wanted` describes. Returns true when one was there.
+pub fn remove_matching(root: &mut Kv, wanted: &Kv) -> Result<bool, String> {
     let list = shortcut_list(root)?;
     let before = list.len();
-    list.retain(|(_, e)| !is_ours(e));
+    list.retain(|(_, e)| !same_shortcut(e, wanted));
     renumber(list);
     Ok(list.len() != before)
 }
-
 
 /// Where Steam is installed for this user.
 pub fn steam_root() -> Option<PathBuf> {
@@ -346,12 +436,14 @@ pub fn status() -> Option<Result<Status, String>> {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
+    // Added to the running Steam, which hasn't written the file yet.
+    let live = || Registry::load().appid(DASHBOARD_KEY).filter(|_| steam_running()).map(|appid| Status::Added { appid, artwork: true });
     Some(match fs::read(shortcuts_file(&account)) {
         Ok(bytes) => parse(&bytes).map(|root| match our_appid(&root) {
             Some(appid) => Status::Added { appid, artwork: has_artwork(&account, appid) },
-            None => Status::NotAdded,
+            None => live().unwrap_or(Status::NotAdded),
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Status::NotAdded),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(live().unwrap_or(Status::NotAdded)),
         Err(e) => Err(e.to_string()),
     })
 }
@@ -399,45 +491,406 @@ pub fn has_artwork(account: &Path, appid: u32) -> bool {
     existing_image(&grid_dir(account), appid, "p").is_some()
 }
 
+/// Steam's wide capsule size.
+const CAPSULE: (u32, u32) = (920, 430);
+
+/// A wide capsule from a background: scaled to cover the capsule and cropped
+/// at the centre, as a JPEG. Always the same bytes for the same image, so
+/// what was written can be recognised when it is removed.
+fn wide_capsule(background: &Path) -> Option<Image> {
+    let fitted = image::open(background).ok()?.resize_to_fill(CAPSULE.0, CAPSULE.1, image::imageops::FilterType::Lanczos3);
+    let mut data = Vec::new();
+    image::DynamicImage::ImageRgb8(fitted.to_rgb8())
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90))
+        .ok()?;
+    Some(Image { data, ext: "jpg".into() })
+}
+
 fn write_new(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("xenia360-tmp");
     fs::write(&tmp, data).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
+/// One image for a shortcut's library artwork.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub data: Vec<u8>,
+    /// png, jpg, jpeg, webp or tga.
+    pub ext: String,
+}
+
+impl Image {
+    /// An image file, when it's a kind Steam takes.
+    pub fn read(path: &Path) -> Option<Image> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+            return None;
+        }
+        Some(Image { data: fs::read(path).ok()?, ext })
+    }
+
+    fn fixed(ext: &str, data: &[u8]) -> Image {
+        Image { data: data.to_vec(), ext: ext.into() }
+    }
+}
+
+/// The library artwork of a shortcut; `None` kinds are left to Steam.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Artwork {
+    pub portrait: Option<Image>,
+    pub banner: Option<Image>,
+    pub hero: Option<Image>,
+    pub logo: Option<Image>,
+}
+
+impl Artwork {
+    /// Xenia360's own.
+    pub fn dashboard() -> Artwork {
+        let [portrait, banner, hero, logo] = ARTWORK.map(|(_, ext, data)| Some(Image::fixed(ext, data)));
+        Artwork { portrait, banner, hero, logo }
+    }
+
+    /// A game's: its cover as the portrait and its background as the hero,
+    /// and the wide capsule cut from the background (nothing else here has
+    /// one). Steam draws the game's name itself where there is no logo.
+    pub fn game(cover: Option<&Path>, background: Option<&Path>) -> Artwork {
+        Artwork {
+            portrait: cover.and_then(Image::read),
+            banner: background.and_then(wide_capsule),
+            hero: background.and_then(Image::read),
+            ..Artwork::default()
+        }
+    }
+
+    /// (file suffix, live kind, image) of the kinds present.
+    /// Take every kind `other` has.
+    pub fn overlay(&mut self, other: Artwork) {
+        let Artwork { portrait, banner, hero, logo } = other;
+        for (mine, theirs) in [(&mut self.portrait, portrait), (&mut self.banner, banner), (&mut self.hero, hero), (&mut self.logo, logo)] {
+            if theirs.is_some() {
+                *mine = theirs;
+            }
+        }
+    }
+
+    fn parts(&self) -> Vec<(&'static str, live::Asset, &Image)> {
+        [
+            ("p", live::Asset::Portrait, &self.portrait),
+            ("", live::Asset::Banner, &self.banner),
+            ("_hero", live::Asset::Hero, &self.hero),
+            ("_logo", live::Asset::Logo, &self.logo),
+        ]
+        .into_iter()
+        .filter_map(|(suffix, asset, image)| image.as_ref().map(|i| (suffix, asset, i)))
+        .collect()
+    }
+}
+
 /// Give the shortcut Xenia360's artwork. Kinds the user already has art for
 /// (any extension) are left alone. Returns how many files were written.
 pub fn write_artwork(account: &Path, appid: u32) -> Result<usize, String> {
+    write_art(account, appid, &Artwork::dashboard())
+}
+
+/// Write `art` into the grid folder for `appid`, keeping what's there.
+pub fn write_art(account: &Path, appid: u32, art: &Artwork) -> Result<usize, String> {
     let grid = grid_dir(account);
     fs::create_dir_all(&grid).map_err(|e| format!("Could not create {}: {e}", grid.display()))?;
     let mut written = 0;
-    for (suffix, ext, data) in ARTWORK {
+    for (suffix, _, image) in art.parts() {
         if existing_image(&grid, appid, suffix).is_none() {
-            write_new(&grid.join(format!("{appid}{suffix}.{ext}")), data)?;
+            write_new(&grid.join(format!("{appid}{suffix}.{}", image.ext)), &image.data)?;
             written += 1;
         }
     }
-    let position = grid.join(format!("{appid}.json"));
-    if !position.exists() {
-        write_new(&position, LOGO_POSITION.as_bytes())?;
-        written += 1;
+    if art.logo.is_some() {
+        let position = grid.join(format!("{appid}.json"));
+        if !position.exists() {
+            write_new(&position, LOGO_POSITION.as_bytes())?;
+            written += 1;
+        }
     }
     Ok(written)
 }
 
 /// Remove the artwork `write_artwork` wrote: only files whose bytes are
 /// still Xenia360's own, so artwork the user chose stays.
+#[cfg(test)]
 pub fn remove_artwork(account: &Path, appid: u32) {
+    remove_art(account, appid, &Artwork::dashboard());
+}
+
+/// Remove the files of `art` written for `appid` that are still byte for
+/// byte what was written.
+pub fn remove_art(account: &Path, appid: u32, art: &Artwork) {
     let grid = grid_dir(account);
-    let ours = ARTWORK
-        .iter()
-        .map(|(suffix, ext, data)| (grid.join(format!("{appid}{suffix}.{ext}")), *data))
-        .chain([(grid.join(format!("{appid}.json")), LOGO_POSITION.as_bytes())]);
+    let mut ours: Vec<(PathBuf, &[u8])> = art
+        .parts()
+        .into_iter()
+        .map(|(suffix, _, image)| (grid.join(format!("{appid}{suffix}.{}", image.ext)), image.data.as_slice()))
+        .collect();
+    if art.logo.is_some() {
+        ours.push((grid.join(format!("{appid}.json")), LOGO_POSITION.as_bytes()));
+    }
     for (path, data) in ours {
         if fs::read(&path).is_ok_and(|bytes| bytes == data) {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+// --- What Xenia360 added ---------------------------------------------------------
+//
+// A shortcut added to the running Steam isn't in `shortcuts.vdf` until Steam
+// next writes it, so what Xenia360 added is remembered here: by game path (or
+// `DASHBOARD_KEY`), with the appid Steam gave and the launch options. It
+// gives each game page its "In Steam" state and the appid to remove.
+
+pub const DASHBOARD_KEY: &str = "dashboard";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Registry {
+    entries: std::collections::BTreeMap<String, Registered>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Registered {
+    appid: u32,
+    options: String,
+}
+
+impl Registry {
+    fn file() -> PathBuf {
+        crate::config::app_data_dir().join("steam-shortcuts.json")
+    }
+
+    pub fn load() -> Registry {
+        Self::load_from(&Self::file())
+    }
+
+    fn load_from(path: &Path) -> Registry {
+        fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::file())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        }
+        write_new(path, text.as_bytes())
+    }
+
+    pub fn appid(&self, key: &str) -> Option<u32> {
+        self.entries.get(key).map(|e| e.appid)
+    }
+
+    pub fn insert(&mut self, key: &str, appid: u32, options: &str) {
+        self.entries.insert(key.to_owned(), Registered { appid, options: options.to_owned() });
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+
+    /// The games (by path) that are in Steam. With Steam closed the file is
+    /// the truth, so a shortcut removed in Steam's own interface drops out.
+    pub fn games(&self, file: Option<&Kv>) -> std::collections::HashSet<String> {
+        self.entries
+            .iter()
+            .filter(|(key, _)| key.as_str() != DASHBOARD_KEY)
+            .filter(|(_, e)| match file {
+                Some(Kv::Obj(fields)) => fields
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("shortcuts"))
+                    .is_some_and(|(_, list)| matches!(list, Kv::Obj(list) if list.iter().any(|(_, entry)| launch_options(entry) == e.options))),
+                _ => true,
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+}
+
+/// The games in Steam (by path), from what Xenia360 added and, with Steam
+/// closed, `shortcuts.vdf`.
+pub fn games_in_steam() -> std::collections::HashSet<String> {
+    let registry = Registry::load();
+    let file = if steam_running() {
+        None
+    } else {
+        steam_root()
+            .and_then(|steam| account_dir(&steam).ok())
+            .and_then(|account| fs::read(shortcuts_file(&account)).ok())
+            .and_then(|bytes| parse(&bytes).ok())
+    };
+    registry.games(file.as_ref())
+}
+
+// --- Adding and removing --------------------------------------------------------
+
+/// Why a shortcut couldn't be added or removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Steam is running without remote debugging: its shortcut list can't be
+    /// changed until it is closed, or restarted with debugging on.
+    NeedsDebugging,
+    Other(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NeedsDebugging => f.write_str("Steam is running. Close it, or allow shortcuts while it runs"),
+            Error::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<String> for Error {
+    fn from(text: String) -> Self {
+        Error::Other(text)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(text: &str) -> Self {
+        Error::Other(text.into())
+    }
+}
+
+/// How shortcuts can be changed right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Steam is closed: edit `shortcuts.vdf`.
+    File,
+    /// Steam runs with remote debugging: use its client (the address).
+    Live(String),
+    /// Steam runs without it.
+    NeedsDebugging,
+}
+
+pub fn mode() -> Mode {
+    decide(steam_running(), live::endpoint)
+}
+
+fn decide(running: bool, endpoint: impl FnOnce() -> Option<String>) -> Mode {
+    if !running {
+        return Mode::File;
+    }
+    endpoint().map_or(Mode::NeedsDebugging, Mode::Live)
+}
+
+/// What adding did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub appid: u32,
+    /// An entry for it was already there and was replaced.
+    pub replaced: bool,
+    /// Done in the running Steam (it shows at once), not in the file (Steam
+    /// shows it after its next start).
+    pub live: bool,
+    /// Artwork that couldn't be added, for the message.
+    pub artwork_error: Option<String>,
+}
+
+/// Put `spec` into Steam, with `art`. Steam closed: the file. Steam running
+/// with remote debugging: its client. If Steam closes meanwhile, the file.
+/// `known` is the appid a live add returned earlier, so asking twice doesn't
+/// make two shortcuts. (A live add gets its appid from Steam, not from the
+/// file's formula: it's random per shortcut, so it is remembered in the
+/// [`Registry`].)
+pub fn add(spec: &Spec, art: &Artwork, known: Option<u32>) -> Result<Added, Error> {
+    match mode() {
+        Mode::File => add_to_file(spec, art),
+        Mode::Live(url) => match add_live(&url, spec, art, known) {
+            Err(e) if !steam_running() => add_to_file(spec, art).map_err(|_| Error::Other(e)),
+            other => other.map_err(Error::Other),
+        },
+        Mode::NeedsDebugging => Err(Error::NeedsDebugging),
+    }
+}
+
+fn add_to_file(spec: &Spec, art: &Artwork) -> Result<Added, Error> {
+    let steam = steam_root().ok_or("Steam isn't installed for this user")?;
+    let account = account_dir(&steam)?;
+    let file = shortcuts_file(&account);
+    let mut appid = None;
+    let replaced = edit_file(&file, |root| {
+        let entry = spec.entry();
+        appid = entry_appid(&entry).map(|id| id as u32);
+        upsert(root, entry)
+    })?;
+    let appid = appid.ok_or("Steam's shortcut has no id")?;
+    // The shortcut is in; artwork is a bonus, so its failure is only reported.
+    let artwork_error = write_art(&account, appid, art).err();
+    Ok(Added { appid, replaced, live: false, artwork_error })
+}
+
+fn add_live(url: &str, spec: &Spec, art: &Artwork, known: Option<u32>) -> Result<Added, String> {
+    let exe = spec.exe.display().to_string();
+    let start_dir = spec.exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let appid = match known {
+        Some(id) => id,
+        None => live::add_shortcut(url, &spec.name, &exe, &start_dir, &spec.launch_options)?,
+    };
+    let mut artwork_error = None;
+    for (_, asset, image) in art.parts() {
+        if let Err(e) = live::set_artwork(url, appid, &image.ext, asset, &image.data) {
+            artwork_error = Some(e);
+            break;
+        }
+    }
+    Ok(Added { appid, replaced: known.is_some(), live: true, artwork_error })
+}
+
+/// Take `spec` out of Steam (`appid` is the one a live add returned, if known).
+/// Returns whether the shortcut was done live.
+pub fn remove_spec(spec: &Spec, art: &Artwork, appid: Option<u32>) -> Result<bool, Error> {
+    match mode() {
+        Mode::File => remove_from_file(spec, art).map(|()| false),
+        Mode::Live(url) => {
+            let id = appid.or_else(|| file_appid(spec)).ok_or("Steam has no shortcut for it")?;
+            match live::remove_shortcut(&url, id) {
+                Ok(()) => {
+                    // Steam leaves the artwork it was given in the grid folder.
+                    if let Some(account) = steam_root().and_then(|steam| account_dir(&steam).ok()) {
+                        remove_art(&account, id, art);
+                    }
+                    Ok(true)
+                }
+                Err(e) if !steam_running() => remove_from_file(spec, art).map(|()| false).map_err(|_| Error::Other(e)),
+                Err(e) => Err(Error::Other(e)),
+            }
+        }
+        Mode::NeedsDebugging => Err(Error::NeedsDebugging),
+    }
+}
+
+/// The appid of `spec`'s entry in the file, if it's there.
+fn file_appid(spec: &Spec) -> Option<u32> {
+    let account = account_dir(&steam_root()?).ok()?;
+    let Ok(mut root) = parse(&fs::read(shortcuts_file(&account)).ok()?) else { return None };
+    let wanted = spec.entry();
+    shortcut_list(&mut root).ok()?.iter().find(|(_, e)| same_shortcut(e, &wanted)).and_then(|(_, e)| entry_appid(e)).map(|id| id as u32)
+}
+
+fn remove_from_file(spec: &Spec, art: &Artwork) -> Result<(), Error> {
+    let steam = steam_root().ok_or("Steam isn't installed for this user")?;
+    let account = account_dir(&steam)?;
+    let wanted = spec.entry();
+    let mut appid = None;
+    edit_file(&shortcuts_file(&account), |root| {
+        appid = entry_appid(&wanted).map(|id| id as u32);
+        remove_matching(root, &wanted)
+    })?;
+    if let Some(id) = appid {
+        remove_art(&account, id, art);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -555,5 +1008,125 @@ mod tests {
         assert!(edit_file(&file, |r| upsert(r, entry())).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"garbage", "left alone");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_shortcut_starts_xenia360_with_that_game() {
+        let exe = Path::new("/opt/xenia360/Xenia360.AppImage");
+        let game = Path::new("/games/Halo 3's disc.iso");
+        let plain = Spec::game("Halo 3", exe, None, game, None);
+        assert_eq!(plain.launch_options, "--launch '/games/Halo 3'\\''s disc.iso'");
+        let armada = Spec::game("Halo 3", exe, None, game, Some("/usr/libexec/armada/armada-game-launch"));
+        assert!(armada.launch_options.starts_with("/usr/libexec/armada/armada-game-launch %command% --launch '"));
+        // Another game, or Xenia360 itself, is a different shortcut.
+        let other = Spec::game("Halo 3", exe, None, Path::new("/games/other.iso"), None);
+        assert_ne!(plain.appid() as u32, 0);
+        assert!(!same_shortcut(&plain.entry(), &other.entry()) || plain.appid() == other.appid());
+        let dash = Spec::dashboard(exe, None);
+        assert!(is_ours(&dash.entry()));
+        assert!(!is_ours(&plain.entry()), "a game named like the app isn't the dashboard");
+        assert!(!same_shortcut(&dash.entry(), &plain.entry()));
+    }
+
+    #[test]
+    fn games_and_the_dashboard_share_the_list_without_touching_each_other() {
+        let exe = Path::new("/x/xenia360");
+        let mut root = Kv::Obj(vec![("shortcuts".into(), Kv::Obj(Vec::new()))]);
+        let halo = Spec::game("Halo 3", exe, None, Path::new("/g/halo.iso"), None);
+        let gears = Spec::game("Gears", exe, None, Path::new("/g/gears.iso"), None);
+        assert!(!upsert(&mut root, shortcut_entry(exe, None)).unwrap());
+        assert!(!upsert(&mut root, halo.entry()).unwrap());
+        assert!(!upsert(&mut root, gears.entry()).unwrap());
+        assert!(upsert(&mut root, halo.entry()).unwrap(), "same game again is a replace");
+        let Some(Kv::Obj(list)) = root.get("shortcuts") else { panic!() };
+        assert_eq!(list.len(), 3);
+
+        // The game's executable moved: found by what it launches.
+        let moved = Spec::game("Halo 3", Path::new("/new/xenia360"), None, Path::new("/g/halo.iso"), None);
+        assert!(upsert(&mut root, moved.entry()).unwrap());
+        let Some(Kv::Obj(list)) = root.get("shortcuts") else { panic!() };
+        assert_eq!(list.len(), 3);
+
+        assert!(remove_matching(&mut root, &moved.entry()).unwrap());
+        assert!(our_appid(&root).is_some(), "the dashboard stays");
+        assert!(!remove_matching(&mut root, &halo.entry()).unwrap());
+        assert!(remove(&mut root).unwrap());
+        let Some(Kv::Obj(list)) = root.get("shortcuts") else { panic!() };
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, "0");
+        assert_eq!(list[0].1.str_field("appname"), Some("Gears"));
+    }
+
+    #[test]
+    fn game_artwork_uses_the_games_own_images_and_keeps_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cover, back) = (dir.path().join("cover.jpg"), dir.path().join("back.png"));
+        fs::write(&cover, b"cover").unwrap();
+        image::RgbImage::new(1280, 720).save(&back).unwrap();
+        let art = Artwork::game(Some(&cover), Some(&back));
+        // The wide capsule is cut from the background at Steam's size.
+        let banner = art.banner.as_ref().expect("a wide capsule");
+        assert_eq!(banner.ext, "jpg");
+        let cut = image::load_from_memory(&banner.data).unwrap();
+        assert_eq!((cut.width(), cut.height()), CAPSULE);
+        assert_eq!(art, Artwork::game(Some(&cover), Some(&back)), "the same bytes every time");
+        assert!(Artwork::game(Some(&cover), None).banner.is_none(), "no background, no capsule");
+        assert!(Artwork::game(Some(&dir.path().join("c.gif")), None).portrait.is_none(), "kinds Steam can't take");
+
+        let account = dir.path().join("acct");
+        let id = 0x8123_4567;
+        fs::create_dir_all(grid_dir(&account)).unwrap();
+        fs::write(grid_dir(&account).join(format!("{id}_hero.webp")), b"mine").unwrap();
+        assert_eq!(write_art(&account, id, &art).unwrap(), 2, "portrait and wide capsule: no logo, hero is the user's");
+        assert!(!grid_dir(&account).join(format!("{id}.json")).exists());
+        assert!(grid_dir(&account).join(format!("{id}.jpg")).is_file(), "the wide capsule is <appid>.jpg");
+        assert_eq!(fs::read(grid_dir(&account).join(format!("{id}p.jpg"))).unwrap(), b"cover");
+        remove_art(&account, id, &art);
+        assert!(!grid_dir(&account).join(format!("{id}p.jpg")).exists());
+        assert!(grid_dir(&account).join(format!("{id}_hero.webp")).exists());
+    }
+
+    #[test]
+    fn the_file_is_used_whenever_steam_is_closed() {
+        let called = std::cell::Cell::new(false);
+        let closed = decide(false, || {
+            called.set(true);
+            Some("ws://x".into())
+        });
+        assert_eq!(closed, Mode::File);
+        assert!(!called.get(), "no need to look for the debugging endpoint");
+        assert_eq!(decide(true, || Some("ws://x".into())), Mode::Live("ws://x".into()));
+        assert_eq!(decide(true, || None), Mode::NeedsDebugging);
+    }
+
+    #[test]
+    fn the_registry_remembers_live_adds_and_defers_to_the_file_when_steam_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("steam-shortcuts.json");
+        assert_eq!(Registry::load_from(&file), Registry::default(), "none yet");
+        let exe = Path::new("/x/xenia360");
+        let halo = Spec::game("Halo 3", exe, None, Path::new("/g/halo.iso"), None);
+        let gears = Spec::game("Gears", exe, None, Path::new("/g/gears.iso"), None);
+        let mut registry = Registry::default();
+        registry.insert("/g/halo.iso", 4_000_000_001, &halo.launch_options);
+        registry.insert("/g/gears.iso", 4_000_000_002, &gears.launch_options);
+        registry.insert(DASHBOARD_KEY, 4_000_000_003, "");
+        registry.save_to(&file).unwrap();
+        let registry = Registry::load_from(&file);
+        assert_eq!(registry.appid("/g/halo.iso"), Some(4_000_000_001));
+
+        // Steam running: what was added is what is in Steam (not the dashboard).
+        assert_eq!(registry.games(None).len(), 2);
+        // Steam closed: only what its file still lists.
+        let mut root = Kv::Obj(vec![("shortcuts".into(), Kv::Obj(Vec::new()))]);
+        upsert(&mut root, halo.entry()).unwrap();
+        let in_file = registry.games(Some(&root));
+        assert_eq!(in_file.into_iter().collect::<Vec<_>>(), ["/g/halo.iso"]);
+
+        let mut registry = registry;
+        registry.remove("/g/halo.iso");
+        assert_eq!(registry.appid("/g/halo.iso"), None);
+        std::fs::write(&file, b"not json").unwrap();
+        assert_eq!(Registry::load_from(&file), Registry::default(), "a damaged file is no registry");
     }
 }

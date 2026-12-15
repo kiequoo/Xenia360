@@ -60,6 +60,7 @@ export struct GameEntry {
     icon: image,
     has-icon: bool,
     favorite: bool,
+    steam: bool,           // the game is a Steam shortcut
     compatibility: string, // e.g. "Playable", "Nothing", "Unknown"
     developer: string,
     genre: string,
@@ -817,7 +818,7 @@ component PageTabs inherits HorizontalLayout {
 // Game page (A on a game): cover, title, actions and stats over the game's
 // art, then tabs (LB/RB) for Overview, Game settings, Patches, Updates & DLC
 // and Saves. Laid out on the 1280×720 design grid, scaled by `s`.
-// Focus: 0 Play, 1 Favorite, 2 Artwork, then each tab's rows (src/app.rs).
+// Focus: 0 Play, 1 Favorite, 2 Artwork, 3 Steam, then each tab's rows (src/app.rs).
 // ---------------------------------------------------------------------------
 component GamePage inherits Rectangle {
     in property <GameEntry> game;
@@ -837,17 +838,18 @@ component GamePage inherits Rectangle {
     callback play();
     callback favorite();
     callback artwork();
+    callback steam();
     callback tab-clicked(int);
     callback row-clicked(int);
 
-    private property <int> patch0: 3 + root.game.settings-rows.length;
+    private property <int> patch0: 4 + root.game.settings-rows.length;
     private property <int> content0: root.patch0 + root.game.patches.length;
     private property <int> saves0: root.content0 + root.game.content.length;
     private property <int> ach0: root.saves0 + root.game.saves.length;
     // The focused row of the open tab. Settings rows carry their help line
     // in `detail`; other tabs' states name the A action (Get, Install,
     // Remove, Browse, Back up, Restore).
-    private property <PatchEntry> focused-row: root.tab == 1 ? root.game.settings-rows[root.focus-index - 3]
+    private property <PatchEntry> focused-row: root.tab == 1 ? root.game.settings-rows[root.focus-index - 4]
         : root.tab == 2 ? root.game.patches[root.focus-index - root.patch0]
         : root.tab == 3 ? root.game.content[root.focus-index - root.content0]
         : root.game.saves[root.focus-index - root.saves0];
@@ -929,6 +931,14 @@ component GamePage inherits Rectangle {
                 focused: root.focus-index == 2;
                 scale: root.s;
                 clicked => { root.artwork(); }
+            }
+            // No button of its own: D-pad to it and A, or a click.
+            PillButton {
+                label: root.game.steam ? "In Steam" : "Add to Steam";
+                tall: true;
+                focused: root.focus-index == 3;
+                scale: root.s;
+                clicked => { root.steam(); }
             }
         }
         HorizontalLayout {
@@ -1054,7 +1064,7 @@ component GamePage inherits Rectangle {
         if root.tab != 0 && root.tab != 5: VerticalLayout {
             spacing: 10px * root.s;
             Text {
-                text: root.tab == 1 ? (root.focus-index >= 3 ? root.focused-row.detail
+                text: root.tab == 1 ? (root.focus-index >= 4 ? root.focused-row.detail
                         : "Settings for this game only. Default follows your Xenia settings (Settings › Xenia settings).")
                     : root.tab == 2 ? (root.game.patches.length == 0 ? "No Xenia patches exist for this game."
                         : root.game.patch-note == "" ? root.game.patch-summary
@@ -1072,7 +1082,7 @@ component GamePage inherits Rectangle {
                 rows: root.game.settings-rows;
                 kind: 0;
                 cols: 3;
-                first-index: 3;
+                first-index: 4;
                 focus-index: root.focus-index;
                 s: root.s;
                 row-clicked(i) => { root.row-clicked(i); }
@@ -1119,10 +1129,10 @@ component GamePage inherits Rectangle {
         height: 22px * root.s;
         spacing: 22px * root.s;
         // Achievement cards have no action.
-        if root.focus-index <= 2 || root.tab != 5: FooterHint {
+        if root.focus-index <= 3 || root.tab != 5: FooterHint {
             scale: root.s;
             key-label: root.controller ? "A" : "Enter";
-            label: root.focus-index <= 2 ? ["Play", "Favorite", "Artwork"][Math.max(0, root.focus-index)]
+            label: root.focus-index <= 3 ? ["Play", "Favorite", "Artwork", root.game.steam ? "Remove from Steam" : "Add to Steam"][Math.max(0, root.focus-index)]
                 : root.tab == 1 ? "Change"
                 : root.focused-row.state == "Enabled" || root.focused-row.state == "Off" ? "Toggle"
                 : root.focused-row.state == "Invalid" ? "Details"
@@ -1476,6 +1486,8 @@ export component AppWindow inherits Window {
     callback xs-advanced-toggled();
     // Settings › Steam shortcut: Add / In Steam / Steam not found.
     in property <string> steam-status: "Add";
+    // Settings › SteamGridDB key: Set / Not set.
+    in property <string> sgdb-status: "Not set";
     callback xs-tab-clicked(int);
     callback xs-row-clicked(int);
     callback xs-reset();
@@ -1493,6 +1505,7 @@ export component AppWindow inherits Window {
     callback back-requested();
     callback keyboard-char(string);
     callback favorite-toggled(int);
+    callback steam-toggled(int);
     callback view-mode-changed(ViewMode);
     callback choose-library-folder();
     callback rescan-library();
@@ -2324,7 +2337,7 @@ export component AppWindow inherits Window {
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
                                 backup-profile-setting.y, import-profile-setting.y, gamerpic-setting.y,
-                                sounds-setting.y, self-update-setting.y][self.focused-row];
+                                sounds-setting.y, self-update-setting.y, sgdb-setting.y][self.focused-row];
                                 let margin = 12px * root.modal-scale;
                                 let below = top + 64px * root.modal-scale + margin - self.height;
                                 let above = top - margin;
@@ -2606,6 +2619,15 @@ export component AppWindow inherits Window {
                                 value: root.steam-status;
                                 focused: root.settings-focus == 20;
                                 row-index: 20;
+                                click-activates: true;
+                                activated => { root.extra-setting-activated(self.row-index); }
+                            }
+                            sgdb-setting := OverrideRow {
+                                scale: root.modal-scale;
+                                label: "SteamGridDB key";
+                                value: root.sgdb-status;
+                                focused: root.settings-focus == 26;
+                                row-index: 26;
                                 click-activates: true;
                                 activated => { root.extra-setting-activated(self.row-index); }
                             }
@@ -2914,6 +2936,7 @@ export component AppWindow inherits Window {
         play => { root.launch-selected(); }
         favorite => { root.favorite-toggled(root.details-sel); }
         artwork => { root.import-cover(root.details-sel); }
+        steam => { root.steam-toggled(root.details-sel); }
         tab-clicked(i) => { root.details-tab-clicked(i); }
         row-clicked(i) => { root.row-clicked(i); }
     }
