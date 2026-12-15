@@ -148,11 +148,11 @@ pub fn download_client() -> Result<reqwest::blocking::Client, String> {
 /// Writer that forwards every byte to a file and reports cumulative progress
 /// (0.0..=1.0) after each chunk — lets [`install`] stream with live progress
 /// using only the verified `Response::copy_to` API.
-struct ProgressWriter<'a> {
-    file: &'a mut fs::File,
-    done: u64,
-    total: u64,
-    report: &'a mut dyn FnMut(f64),
+pub(crate) struct ProgressWriter<'a> {
+    pub(crate) file: &'a mut fs::File,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+    pub(crate) report: &'a mut dyn FnMut(f64),
 }
 
 impl Write for ProgressWriter<'_> {
@@ -256,7 +256,7 @@ pub fn install(
     Ok(final_path)
 }
 
-fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
+pub(crate) fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     let mut buf = [0u8; 32_768];

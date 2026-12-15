@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -44,7 +44,14 @@ struct RunningGame {
 }
 
 /// Shared, thread-safe application state.
+mod update;
+
 struct UiState {
+    /// The game (row id) the Xenia settings page edits; None edits the
+    /// settings for every game.
+    xs_game: Option<i64>,
+    /// The option (index into xenia_options::OPTIONS) the value entry edits.
+    value_edit: Option<usize>,
     cache: Cache,
     settings: AppSettings,
     /// Master game list (alphabetical by title).
@@ -102,6 +109,8 @@ struct UiState {
     /// Guard: at most one Xenia Canary download/install at a time (drives
     /// the settings-row context action + the download progress UI).
     xenia_downloading: bool,
+    /// Settings › Update Xenia360.
+    self_update: update::SelfUpdate,
     /// Handle to the Tokio runtime (created in main.rs) that runs all
     /// background work: scans, metadata fetches, dialogs, process waits.
     rt: tokio::runtime::Handle,
@@ -230,6 +239,9 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         metadata_fetching: false,
         scan_generation: 0,
         xenia_downloading: false,
+        self_update: Default::default(),
+        xs_game: None,
+        value_edit: None,
         rt,
     }));
 
@@ -241,6 +253,7 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     }
 
     wire_callbacks(&ui, Arc::clone(&state));
+    update::startup(&ui, &state);
     refresh_library(&ui, &state);
     refresh_game_info(&ui, &state, false);
     refresh_steam_status(&ui, &state);
@@ -437,7 +450,7 @@ impl NavState {
             boot: ui.get_boot_active(),
             exit: ui.get_exit_open(),
             guide: ui.get_guide_open(),
-            keyboard: ui.get_search_open() || ui.get_profile_open(),
+            keyboard: text_entry_open(ui),
             details: ui.get_details_open(),
             xs: ui.get_xs_open(),
             picker: ui.get_gp_open() || ui.get_browser_open(),
@@ -611,7 +624,7 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
     }
 
     // Search overlay: the on-screen keyboard owns all input.
-    if ui.get_search_open() || ui.get_profile_open() {
+    if text_entry_open(ui) {
         match ev {
             ControllerEvent::Up => kb_move_focus(ui, -1, 0),
             ControllerEvent::Down => kb_move_focus(ui, 1, 0),
@@ -626,6 +639,26 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
 
     if ev == ControllerEvent::Back {
         ui.set_guide_open(true);
+        return;
+    }
+
+    // Xenia settings page: a 2-column grid per category tab. It can open over
+    // a game page (that game's settings), so it comes first.
+    if ui.get_xs_open() {
+        let focus = ui.get_xs_focus();
+        match ev {
+            ControllerEvent::Up | ControllerEvent::Down | ControllerEvent::Left | ControllerEvent::Right => {
+                let len = ui.get_xs_rows().row_count() as i32;
+                ui.set_xs_focus(grid_step(0, len, 2, focus.max(0), ev).unwrap_or(focus.max(0)));
+            }
+            ControllerEvent::LeftShoulder => xs_switch_tab(ui, state, ui.get_xs_tab() - 1),
+            ControllerEvent::RightShoulder => xs_switch_tab(ui, state, ui.get_xs_tab() + 1),
+            ControllerEvent::A => xs_change(ui, state, focus, false),
+            ControllerEvent::X => xs_change(ui, state, focus, true),
+            ControllerEvent::Y => xs_toggle_advanced(ui, state),
+            ControllerEvent::B => xs_close(ui, state),
+            _ => {}
+        }
         return;
     }
 
@@ -654,24 +687,6 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
             ControllerEvent::X => details_activate(ui, state, 2),
             ControllerEvent::Start => details_activate(ui, state, 0),
             ControllerEvent::B => ui.set_details_open(false),
-            _ => {}
-        }
-        return;
-    }
-
-    // Xenia settings page: a 2-column grid per category tab.
-    if ui.get_xs_open() {
-        let focus = ui.get_xs_focus();
-        match ev {
-            ControllerEvent::Up | ControllerEvent::Down | ControllerEvent::Left | ControllerEvent::Right => {
-                let len = ui.get_xs_rows().row_count() as i32;
-                ui.set_xs_focus(grid_step(0, len, 2, focus.max(0), ev).unwrap_or(focus.max(0)));
-            }
-            ControllerEvent::LeftShoulder => xs_switch_tab(ui, state, ui.get_xs_tab() - 1),
-            ControllerEvent::RightShoulder => xs_switch_tab(ui, state, ui.get_xs_tab() + 1),
-            ControllerEvent::A => xs_change(ui, state, focus, false),
-            ControllerEvent::X => xs_change(ui, state, focus, true),
-            ControllerEvent::B => ui.set_xs_open(false),
             _ => {}
         }
         return;
@@ -776,6 +791,8 @@ fn open_exit_prompt(ui: &AppWindow, state: &Shared) {
     state.lock().unwrap().pending_confirm = None;
     ui.set_exit_title("Exit Xenia360?".into());
     ui.set_exit_detail("".into());
+    ui.set_exit_yes_label("Yes".into());
+    ui.set_exit_no_label("No".into());
     ui.set_exit_open(true);
 }
 
@@ -784,6 +801,8 @@ fn ask_confirm(ui: &AppWindow, state: &Shared, title: String, detail: String, ac
     state.lock().unwrap().pending_confirm = Some(action);
     ui.set_exit_title(title.into());
     ui.set_exit_detail(detail.into());
+    ui.set_exit_yes_label("Yes".into());
+    ui.set_exit_no_label("No".into());
     ui.set_exit_open(true);
 }
 
@@ -1047,7 +1066,10 @@ fn close_search_clear(ui: &AppWindow, state: &Shared) {
 }
 
 fn cancel_text_input(ui: &AppWindow, state: &Shared) {
-    if ui.get_profile_open() {
+    if ui.get_value_open() {
+        ui.set_value_open(false);
+        state.lock().unwrap().value_edit = None;
+    } else if ui.get_profile_open() {
         if !ui.get_profile_busy() {
             ui.set_profile_open(false);
         }
@@ -1057,6 +1079,16 @@ fn cancel_text_input(ui: &AppWindow, state: &Shared) {
 }
 
 fn text_input(state: &Shared, ui: &AppWindow, text: &str) {
+    if ui.get_value_open() {
+        let mut value = ui.get_value_text().to_string();
+        if text == "\u{7f}" {
+            value.pop();
+        } else {
+            value.extend(text.chars().filter(|c| !c.is_control()).take(260usize.saturating_sub(value.chars().count())));
+        }
+        ui.set_value_text(value.into());
+        return;
+    }
     if !ui.get_profile_open() {
         query_char(state, ui, text);
         return;
@@ -1125,25 +1157,28 @@ fn create_offline_profile(ui: &AppWindow, state: &Shared) {
 
 /// Keys per row of the on-screen keyboard — mirrors the UI layout in
 /// `ui/app.slint` (OnScreenKeyboard). If the rows change there, change here.
-const KB_ROWS: [usize; 5] = [10, 10, 9, 8, 2];
+const KB_ROWS: [usize; 5] = [10, 10, 10, 10, 5];
 
-/// Character produced by each flat keyboard index. Index 36 is backspace,
-/// 37 is space, 38 is DONE (handled separately by [`kb_press`]).
-const KB_KEY_CHARS: [&str; 39] = [
+/// Character produced by each flat keyboard index. Index 39 is backspace,
+/// 43 is space, 44 is DONE (handled separately by [`kb_press`]). The
+/// symbols are for setting values (numbers, paths, lists).
+const KB_KEY_CHARS: [&str; 45] = [
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
     "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L",
-    "Z", "X", "C", "V", "B", "N", "M",
-    "\u{7f}", // 36: backspace
-    " ",      // 37: space
-    "",       // 38: DONE
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "_",
+    "Z", "X", "C", "V", "B", "N", "M", ".", "-",
+    "\u{7f}", // 39: backspace
+    ":", "/", ",",
+    " ",      // 43: space
+    "",       // 44: DONE
 ];
-const KB_DONE: i32 = 38;
+const KB_DONE: i32 = 44;
 
 /// Settings focus order. Existing row IDs are kept stable in the UI.
 // 1 opens the Xenia settings page (2-6 and 15-17 were its rows once).
 // 20 adds or removes the Steam shortcut.
-const SETTINGS_ORDER: [i32; 17] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24];
+// 25 updates Xenia360 itself.
+const SETTINGS_ORDER: [i32; 18] = [0, 11, 12, 13, 14, 18, 23, 21, 22, 1, 20, 7, 8, 9, 10, 19, 24, 25];
 
 /// Flat keyboard index → (row, column).
 fn kb_locate(index: i32) -> (usize, usize) {
@@ -1186,6 +1221,10 @@ fn kb_press(ui: &AppWindow, state: &Shared) {
     }
     crate::sound::play(if idx == KB_DONE { Sfx::Select } else { Sfx::Key });
     if idx == KB_DONE {
+        if ui.get_value_open() {
+            value_submit(ui, state);
+            return;
+        }
         if ui.get_profile_open() {
             create_offline_profile(ui, state);
             return;
@@ -1195,7 +1234,13 @@ fn kb_press(ui: &AppWindow, state: &Shared) {
         ui.set_status_message(String::new().into());
         return;
     }
-    text_input(state, ui, KB_KEY_CHARS[idx as usize]);
+    text_input(state, ui, &kb_char(ui, KB_KEY_CHARS[idx as usize]));
+}
+
+/// On-screen keyboard letters are capitals; a value (option names, paths)
+/// takes them in lower case.
+fn kb_char(ui: &AppWindow, ch: &str) -> String {
+    if ui.get_value_open() { ch.to_ascii_lowercase() } else { ch.to_string() }
 }
 
 // ---------------------------------------------------------------------------
@@ -1340,7 +1385,7 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
                 action_choose_xenia(state, &weak);
             }
         }
-        1 => xs_open(ui, state),
+        1 => xs_open(ui, state, None),
         7 => action_add_library_folder(state, &weak),
         8 => action_rescan(state, &weak),
         9 => action_cycle_sort(state, &weak),
@@ -1360,6 +1405,7 @@ fn activate_settings_row(ui: &AppWindow, state: &Shared) {
         22 => pick_profile_import(ui, state),
         23 => open_gamerpic_picker(ui, state),
         24 => cycle_ui_sounds(ui, state),
+        25 => update::activate(ui, state),
         _ => {}
     }
 }
@@ -1951,6 +1997,7 @@ enum Confirm {
     RestoreSaves { title_id: String, backup: emulator::saves::Backup },
     ImportSaves { title_id: String, path: PathBuf },
     ReplaceProfile(PathBuf),
+    UpdateXenia360(crate::selfupdate::Release),
 }
 
 /// Xenia's content folder for the active build (saves, title updates, DLC),
@@ -2969,6 +3016,7 @@ fn run_confirmed(ui: &AppWindow, state: &Shared, action: Confirm) {
     match action {
         // Handled above, before the running-game check.
         Confirm::RemoveSteamShortcut => {}
+        Confirm::UpdateXenia360(rel) => update::install(ui, &state, rel),
         Confirm::RemoveContent(item) => {
             let name = item.name();
             rt.spawn_blocking(move || {
@@ -3342,53 +3390,167 @@ fn view_name(option: &emulator::patches::PatchOption) -> String {
 /// 3 audio, 4 frame limit, 5 discord), persisted in the app settings and
 /// applied as launch defaults.
 /// The settings on Xenia settings tab `tab` (a Category, in setting_order).
-fn xs_ids(tab: i32) -> Vec<emulator::config::SettingId> {
-    let Some(cat) = emulator::config::Category::ALL.get(tab.max(0) as usize).copied() else {
+/// The settings on tab `tab`. Options `build` lacks come after the rest.
+fn xs_ids(tab: i32, advanced: bool, build: Build) -> Vec<emulator::config::SettingId> {
+    let Some(cat) = xs_tabs(advanced).get(tab.max(0) as usize).copied() else {
         return Vec::new();
     };
-    emulator::config::setting_order()
+    let mut ids: Vec<emulator::config::SettingId> = emulator::config::setting_order()
         .into_iter()
+        .filter(|id| advanced || !matches!(id, emulator::config::SettingId::Option(_)))
         .filter(|id| emulator::config::setting_info(*id).category == cat)
+        .collect();
+    ids.sort_by_key(|id| {
+        matches!(id, emulator::config::SettingId::Option(_))
+            && emulator::config::setting_info(*id).support.missing_note(build).is_some()
+    });
+    ids
+}
+
+/// The page's tabs: Advanced only while Advanced settings is on.
+fn xs_tabs(advanced: bool) -> Vec<emulator::config::Category> {
+    emulator::config::Category::ALL
+        .into_iter()
+        .filter(|c| advanced || *c != emulator::config::Category::Advanced)
         .collect()
+}
+
+/// What the Xenia settings page edits: the settings for every game, or one
+/// game's own.
+struct XsScope {
+    ovr: emulator::config::GameOverrides,
+    build: Build,
+    /// The settings for every game, when the page edits one game's.
+    global: Option<emulator::config::GameOverrides>,
+    /// The game's row id and title.
+    game: Option<(i64, String)>,
+}
+
+fn xs_scope(st: &UiState) -> XsScope {
+    let global = emulator::config::GameOverrides::from_json(Some(st.settings.global_overrides.as_str()));
+    if let Some(id) = st.xs_game
+        && let Some(row) = st.rows.iter().find(|r| r.id == id)
+    {
+        return XsScope {
+            ovr: emulator::config::GameOverrides::from_json(row.overrides.as_deref()),
+            build: game_build(&st.settings, row),
+            global: Some(global),
+            game: Some((id, display_title(row))),
+        };
+    }
+    XsScope { ovr: global, build: st.settings.active_build, global: None, game: None }
+}
+
+/// Store `ovr` where `scope` came from.
+fn xs_save(st: &mut UiState, scope: &XsScope, ovr: &emulator::config::GameOverrides) -> Result<(), String> {
+    match &scope.game {
+        Some((id, _)) => st.cache.set_overrides(*id, &ovr.to_json()).map_err(|e| e.to_string()),
+        None => {
+            st.settings.global_overrides = ovr.to_json();
+            st.settings.save(&st.cache).map_err(|e| e.to_string())
+        }
+    }
 }
 
 /// Refill the Xenia settings page rows and the Settings row's count.
 fn refresh_xs(ui: &AppWindow, state: &Shared) {
-    let (global, build) = {
-        let st = state.lock().unwrap();
-        (
-            emulator::config::GameOverrides::from_json(Some(st.settings.global_overrides.as_str())),
-            st.settings.active_build,
-        )
+    let (scope, advanced) = {
+        let mut st = state.lock().unwrap();
+        // The game may be gone after a rescan.
+        if st.xs_game.is_some_and(|id| !st.rows.iter().any(|r| r.id == id)) {
+            st.xs_game = None;
+        }
+        (xs_scope(&st), st.settings.xenia_advanced)
     };
-    let rows: Vec<PatchEntry> =
-        xs_ids(ui.get_xs_tab()).into_iter().map(|id| setting_row(&global, None, build, id)).collect();
+    let tabs = xs_tabs(advanced);
+    if ui.get_xs_tab() >= tabs.len() as i32 {
+        ui.set_xs_tab(tabs.len() as i32 - 1);
+    }
+    let names: Vec<slint::SharedString> = tabs.iter().map(|c| c.label().into()).collect();
+    ui.set_xs_tab_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    ui.set_xs_advanced(advanced);
+    let rows: Vec<PatchEntry> = xs_ids(ui.get_xs_tab(), advanced, scope.build)
+        .into_iter()
+        .map(|id| setting_row(&scope.ovr, scope.global.as_ref(), scope.build, id))
+        .collect();
     let len = rows.len() as i32;
     ui.set_xs_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
     if ui.get_xs_open() && ui.get_xs_focus() >= len {
         ui.set_xs_focus((len - 1).max(0));
     }
-    let changed = global.set_count();
-    let total = emulator::config::setting_order().len();
-    ui.set_xs_count(if changed == 0 { "All default".into() } else { format!("{changed} changed").into() });
-    ui.set_xs_build(build.label().to_uppercase().into());
-    ui.set_xs_summary(
-        format!(
-            "{changed} of {total} set here · Default leaves {}'s own config in charge",
-            build.label()
-        )
-        .into(),
-    );
+    let changed = scope.ovr.set_count();
+    let total = emulator::config::setting_order()
+        .into_iter()
+        .filter(|id| advanced || !matches!(id, emulator::config::SettingId::Option(_)))
+        .count();
+    // Advanced values still apply while the list is hidden; say so.
+    let hidden_set = if advanced {
+        String::new()
+    } else {
+        match scope.ovr.options.keys().filter(|k| !emulator::xenia_options::hidden(k)).count() {
+            0 => String::new(),
+            n => format!(" · {n} advanced set (Y shows them)"),
+        }
+    };
+    ui.set_xs_build(scope.build.label().to_uppercase().into());
+    match &scope.game {
+        Some((_, title)) => {
+            ui.set_xs_heading(title.as_str().into());
+            ui.set_xs_lead(
+                "Settings for this game only. Default follows your Xenia settings. Changes apply the next time it starts."
+                    .into(),
+            );
+            ui.set_xs_summary(
+                format!("{changed} of {total} set for this game · Default follows your Xenia settings{hidden_set}")
+                    .into(),
+            );
+        }
+        None => {
+            let global_changed = changed;
+            ui.set_xs_count(if global_changed == 0 {
+                "All default".into()
+            } else {
+                format!("{global_changed} changed").into()
+            });
+            ui.set_xs_heading("Xenia settings".into());
+            ui.set_xs_lead(
+                "Defaults for every game. A game's own settings win. Changes apply the next time a game starts."
+                    .into(),
+            );
+            ui.set_xs_summary(
+                format!(
+                    "{changed} of {total} set here · Default leaves {}'s own config in charge{hidden_set}",
+                    scope.build.label()
+                )
+                .into(),
+            );
+        }
+    }
 }
 
-fn xs_open(ui: &AppWindow, state: &Shared) {
+/// Open the Xenia settings page for every game (`game` None) or for one
+/// game (its row id).
+fn xs_open(ui: &AppWindow, state: &Shared, game: Option<i64>) {
+    state.lock().unwrap().xs_game = game;
     ui.set_xs_tab(0);
+    ui.set_xs_focus(0);
     refresh_xs(ui, state);
     ui.set_xs_open(true);
 }
 
+fn xs_close(ui: &AppWindow, state: &Shared) {
+    ui.set_xs_open(false);
+    let was_game = state.lock().unwrap().xs_game.take().is_some();
+    if was_game {
+        // Back on the game page: its Game settings rows show the changes.
+        refresh_library(ui, state);
+    } else {
+        refresh_xs(ui, state);
+    }
+}
+
 fn xs_switch_tab(ui: &AppWindow, state: &Shared, tab: i32) {
-    let tab = tab.clamp(0, emulator::config::Category::ALL.len() as i32 - 1);
+    let tab = tab.clamp(0, ui.get_xs_tab_names().row_count() as i32 - 1);
     if tab != ui.get_xs_tab() {
         ui.set_xs_tab(tab);
         ui.set_xs_focus(0);
@@ -3396,35 +3558,144 @@ fn xs_switch_tab(ui: &AppWindow, state: &Shared, tab: i32) {
     }
 }
 
-/// Step (or with `reset`, clear) setting `index` of the open tab in the
-/// global overrides, then refresh the page and the game rows.
+/// Step (or with `reset`, clear) setting `index` of the open tab, then
+/// refresh the page and the game rows. An option that takes a typed value
+/// opens the value entry instead.
 fn xs_change(ui: &AppWindow, state: &Shared, index: i32, reset: bool) {
-    let Some(id) = xs_ids(ui.get_xs_tab()).get(index.max(0) as usize).copied() else { return };
-    {
+    let (advanced, build) = {
+        let st = state.lock().unwrap();
+        (st.settings.xenia_advanced, xs_scope(&st).build)
+    };
+    let Some(id) = xs_ids(ui.get_xs_tab(), advanced, build).get(index.max(0) as usize).copied() else { return };
+    let result = {
         let mut st = state.lock().unwrap();
-        let build = st.settings.active_build;
+        let scope = xs_scope(&st);
+        let build = scope.build;
         if !reset && let Some(note) = emulator::config::setting_info(id).support.missing_note(build) {
             drop(st);
             ui.set_status_message(format!("{note}: {} doesn't have this setting", build.label()).into());
             return;
         }
-        let mut ovr = emulator::config::GameOverrides::from_json(Some(st.settings.global_overrides.as_str()));
+        if !reset
+            && let emulator::config::SettingId::Option(i) = id
+            && !emulator::xenia_options::OPTIONS[i].shown(build).cycles()
+        {
+            st.value_edit = Some(i);
+            let current = scope.ovr.options.get(emulator::xenia_options::OPTIONS[i].key).cloned();
+            drop(st);
+            value_open(ui, i, build, current);
+            return;
+        }
+        let mut ovr = scope.ovr.clone();
         if reset {
             ovr.reset_setting(id);
         } else {
-            ovr.cycle_setting(id);
+            ovr.cycle_setting(id, build);
         }
-        st.settings.global_overrides = ovr.to_json();
+        xs_save(&mut st, &scope, &ovr).map(|()| scope.game.is_some())
+    };
+    xs_after_save(ui, state, result);
+}
+
+/// Advanced settings (Y on the page): show or hide every other Xenia
+/// option, on the page and as a row on game pages.
+fn xs_toggle_advanced(ui: &AppWindow, state: &Shared) {
+    let on = {
+        let mut st = state.lock().unwrap();
+        st.settings.xenia_advanced = !st.settings.xenia_advanced;
         if let Err(e) = st.settings.save(&st.cache) {
             eprintln!("xenia360: settings save failed: {e}");
         }
-    }
-    // Game rows show the global value in their help line.
+        st.settings.xenia_advanced
+    };
+    ui.set_xs_focus(0);
+    // Game pages gain or lose their Advanced settings row.
     apply_filter(ui, state);
+    ui.set_status_message(
+        if on { "Advanced settings on: every Xenia option is listed" } else { "Advanced settings off" }.into(),
+    );
+}
+
+/// Refresh after a change to the page's settings (game rows show the
+/// values in their help line; a game's settings live in the library rows).
+fn xs_after_save(ui: &AppWindow, state: &Shared, result: Result<bool, String>) {
+    match result {
+        Ok(true) => refresh_library(ui, state),
+        Ok(false) => apply_filter(ui, state),
+        Err(e) => {
+            eprintln!("xenia360: settings save failed: {e}");
+            ui.set_status_message("Could not save the setting".into());
+        }
+    }
+}
+
+/// Ask for a value for option `i` with the on-screen keyboard.
+fn value_open(ui: &AppWindow, i: usize, build: Build, current: Option<String>) {
+    let o = &emulator::xenia_options::OPTIONS[i];
+    let def = o.shown(build);
+    let default = def.default.filter(|d| !d.is_empty());
+    ui.set_value_title(o.label().into());
+    ui.set_value_text(current.as_deref().or(default).unwrap_or_default().into());
+    ui.set_value_message(value_hint(i, build).into());
+    ui.set_value_open(true);
+}
+
+/// The line under the value field: what to enter and Xenia's default.
+fn value_hint(i: usize, build: Build) -> String {
+    use emulator::xenia_options::Kind;
+    let o = &emulator::xenia_options::OPTIONS[i];
+    let def = o.shown(build);
+    let what = match def.kind {
+        Kind::Int | Kind::Int64 => "A whole number",
+        Kind::Uint | Kind::Uint64 => "A whole number, 0 or more",
+        Kind::Float => "A number, such as 1.5",
+        Kind::Text => "Text",
+        Kind::Path => "A file or folder path",
+        Kind::Bool => "On or Off",
+    };
+    match def.default.filter(|d| !d.is_empty()) {
+        Some(d) => format!("{what} · {} · Xenia's default: {d}", o.key),
+        None => format!("{what} · {}", o.key),
+    }
+}
+
+/// Save the typed value (DONE / Enter); a value Xenia rejects keeps the
+/// entry open with the reason.
+fn value_submit(ui: &AppWindow, state: &Shared) {
+    if !ui.get_value_open() {
+        return;
+    }
+    let text = ui.get_value_text().to_string();
+    let result = {
+        let mut st = state.lock().unwrap();
+        let Some(i) = st.value_edit else {
+            drop(st);
+            ui.set_value_open(false);
+            return;
+        };
+        let scope = xs_scope(&st);
+        let mut ovr = scope.ovr.clone();
+        if let Err(message) = ovr.set_option(i, &text, scope.build) {
+            drop(st);
+            crate::sound::play(Sfx::Error);
+            ui.set_value_message(message.into());
+            return;
+        }
+        st.value_edit = None;
+        xs_save(&mut st, &scope, &ovr).map(|()| scope.game.is_some())
+    };
+    ui.set_value_open(false);
+    xs_after_save(ui, state, result);
+}
+
+/// Whether the on-screen keyboard is up (search, profile name or a value).
+fn text_entry_open(ui: &AppWindow) -> bool {
+    ui.get_search_open() || ui.get_profile_open() || ui.get_value_open()
 }
 
 /// Cycle setting `row` of the currently selected game: 0 is the Emulator
-/// row, then emulator::config::setting_order. Persisted to the DB; the UI refreshes row labels. Sort
+/// row, 1 is Advanced settings (turns it on and opens every Xenia setting
+/// for the game), then emulator::config::curated_order. Persisted to the DB; the UI refreshes row labels. Sort
 /// order is unchanged by overrides, so the selection survives the refresh.
 fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
     let idx = ui.get_selected_index() as usize;
@@ -3452,7 +3723,27 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
         refresh_library(ui, state);
         return;
     }
-    let Some(id) = emulator::config::setting_order().get(row as usize - 1).copied() else { return };
+    // Row 1 is Advanced settings: Off turns it on; then it opens every
+    // Xenia setting for the game.
+    if row == 1 {
+        let was_on = {
+            let mut st = state.lock().unwrap();
+            let was_on = st.settings.xenia_advanced;
+            if !was_on {
+                st.settings.xenia_advanced = true;
+                if let Err(e) = st.settings.save(&st.cache) {
+                    eprintln!("xenia360: settings save failed: {e}");
+                }
+            }
+            was_on
+        };
+        if !was_on {
+            ui.set_status_message("Advanced settings on: every Xenia option is listed (Y turns it off)".into());
+        }
+        xs_open(ui, state, Some(row_id));
+        return;
+    }
+    let Some(id) = emulator::config::curated_order().get((row - 2).max(0) as usize).copied() else { return };
     {
         let st = state.lock().unwrap();
         let build = game_build(&st.settings, &st.rows[st.view[idx]]);
@@ -3463,7 +3754,7 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
         }
         let mut ovr =
             emulator::config::GameOverrides::from_json(st.rows[st.view[idx]].overrides.as_deref());
-        ovr.cycle_setting(id);
+        ovr.cycle_setting(id, build);
         if let Err(e) = st.cache.set_overrides(row_id, &ovr.to_json()) {
             eprintln!("xenia360: override save failed: {e}");
             return;
@@ -3903,19 +4194,20 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
             .collect()
     };
 
-    let (global, build, installed) = {
+    let (global, build, installed, advanced) = {
         let st = state.lock().unwrap();
         (
             emulator::config::GameOverrides::from_json(Some(st.settings.global_overrides.as_str())),
             st.settings.active_build,
             [Build::Canary, Build::Edge]
                 .map(|b| st.settings.build_path(b).is_some_and(emulator::detect::is_launchable)),
+            st.settings.xenia_advanced,
         )
     };
     let entries: Vec<GameEntry> = view
         .iter()
         .zip(page_rows)
-        .map(|(&i, page)| game_entry_from_row(&rows[i], page, &global, build, installed))
+        .map(|(&i, page)| game_entry_from_row(&rows[i], page, &global, build, installed, advanced))
         .collect();
 
     let previous_row = previous_id.and_then(|id| rows.iter().position(|row| row.id == id));
@@ -4048,6 +4340,24 @@ fn emulator_row(ovr: &emulator::config::GameOverrides, active: Build, installed:
     }
 }
 
+/// The game tab's Advanced settings row: Off, or On (with how many of the
+/// game's settings are set); A turns it on and opens every Xenia setting.
+fn all_settings_row(ovr: &emulator::config::GameOverrides, advanced: bool) -> PatchEntry {
+    let set = emulator::config::setting_order().into_iter().filter(|id| ovr.is_set(*id)).count();
+    let (detail, state) = if advanced {
+        (
+            "On: every Xenia Canary and Xenia Edge option, by category. A opens them for this game; Y there turns this off.",
+            if set == 0 { "On".to_string() } else { format!("On · {set} set") },
+        )
+    } else {
+        (
+            "Off: only the main settings are listed. A turns it on and shows every Xenia option for this game.",
+            "Off".to_string(),
+        )
+    };
+    PatchEntry { name: "Advanced settings".into(), detail: detail.into(), enabled: advanced, state: state.into() }
+}
+
 /// `build` is the global emulator; `installed` says whether Canary and
 /// Edge (in that order) can be launched.
 fn game_entry_from_row(
@@ -4056,6 +4366,7 @@ fn game_entry_from_row(
     global: &emulator::config::GameOverrides,
     build: Build,
     installed: [bool; 2],
+    advanced: bool,
 ) -> GameEntry {
     let cover = row
         .cover_path
@@ -4063,8 +4374,9 @@ fn game_entry_from_row(
         .filter(|p| Path::new(p).exists())
         .and_then(metadata::cached_image);
     let ovr = emulator::config::GameOverrides::from_json(row.overrides.as_deref());
-    // Game page "Game settings" tab: every setting, grouped by category, in
-    // the order cycle_override uses (emulator::config::setting_order).
+    // Game page "Game settings" tab: the Emulator row, the row that opens
+    // every Xenia setting, then the curated settings, grouped by category,
+    // in the order cycle_override uses (emulator::config::curated_order).
     let game = ovr.emulator().filter(|_| !crate::emulator::nexus::edge_only()).unwrap_or(build);
     let mut emulator = emulator_row(&ovr, build, installed[(game == Build::Edge) as usize]);
     if crate::emulator::nexus::edge_only() {
@@ -4078,7 +4390,8 @@ fn game_entry_from_row(
         .into();
         emulator.enabled = false;
     }
-    let mut settings_rows = vec![emulator];
+    let settings_rows_head = [emulator, all_settings_row(&ovr, advanced)];
+    let mut settings_rows = settings_rows_head.to_vec();
     settings_rows.extend(setting_rows(&ovr, Some(global), game));
     let patch_summary = patch_summary(&page.patches);
     GameEntry {
@@ -4138,7 +4451,7 @@ fn setting_rows(
     global: Option<&emulator::config::GameOverrides>,
     build: Build,
 ) -> Vec<PatchEntry> {
-    emulator::config::setting_order()
+    emulator::config::curated_order()
         .into_iter()
         .map(|id| setting_row(ovr, global, build, id))
         .collect()
@@ -4152,17 +4465,31 @@ fn setting_row(
 ) -> PatchEntry {
     let info = emulator::config::setting_info(id);
     let missing = info.support.missing_note(build);
-    let mut detail = format!("{} · {}", info.category.label(), info.help);
+    let mut detail = match id {
+        emulator::config::SettingId::Option(i) => {
+            let o = &emulator::xenia_options::OPTIONS[i];
+            let def = o.shown(build);
+            let default = def
+                .default
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(" Xenia's default: {}.", def.value_label(d)))
+                .unwrap_or_default();
+            let help = if o.help.is_empty() { "No description in Xenia." } else { o.help };
+            let only_cli = if def.transient { " Xenia takes it on the command line only." } else { "" };
+            format!("{} · {} · {help}{default}{only_cli}", o.section, o.key)
+        }
+        _ => format!("{} · {}", info.category.label(), info.help),
+    };
     if let Some(note) = missing {
         detail.push_str(&format!(" {note}: {} ignores it.", build.label()));
     } else if let Some(global) = global.filter(|g| !ovr.is_set(id) && g.is_set(id)) {
-        detail.push_str(&format!(" Default here is your Xenia setting: {}.", global.setting_label(id)));
+        detail.push_str(&format!(" Default here is your Xenia setting: {}.", global.setting_label(id, build)));
     }
     PatchEntry {
         name: info.label.into(),
         detail: detail.into(),
         enabled: missing.is_none() && ovr.is_set(id),
-        state: missing.map_or_else(|| ovr.setting_label(id), str::to_string).into(),
+        state: missing.map_or_else(|| ovr.setting_label(id, build), str::to_string).into(),
     }
 }
 
@@ -5336,8 +5663,8 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
         let state = Arc::clone(&state);
         ui.on_library_scrolled(move |delta| {
             let Some(ui) = weak.upgrade() else { return };
-            if ui.get_exit_open() || ui.get_guide_open() || ui.get_search_open()
-                || ui.get_profile_open() || ui.get_details_open() {
+            if ui.get_exit_open() || ui.get_guide_open() || text_entry_open(&ui)
+                || ui.get_details_open() || ui.get_xs_open() {
                 return;
             }
             if ui.get_section_index() == 0 {
@@ -5386,7 +5713,7 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
         let state = Arc::clone(&state);
         ui.on_keyboard_char(move |ch| {
             let Some(ui) = weak.upgrade() else { return };
-            text_input(&state, &ui, ch.as_str());
+            text_input(&state, &ui, &kb_char(&ui, ch.as_str()));
         });
     }
     {
@@ -5403,6 +5730,15 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
         ui.on_profile_submit(move || {
             if let Some(ui) = weak.upgrade() {
                 create_offline_profile(&ui, &state);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let state = Arc::clone(&state);
+        ui.on_value_submit(move || {
+            if let Some(ui) = weak.upgrade() {
+                value_submit(&ui, &state);
             }
         });
     }
@@ -5536,6 +5872,12 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
             let Some(ui) = weak_x.upgrade() else { return };
             xs_change(&ui, &state_x, ui.get_xs_focus(), true);
         });
+        let weak_x = weak.clone();
+        let state_x = Arc::clone(&state);
+        ui.on_xs_advanced_toggled(move || {
+            let Some(ui) = weak_x.upgrade() else { return };
+            xs_toggle_advanced(&ui, &state_x);
+        });
         let weak = weak.clone();
         let state = Arc::clone(&state);
         let weak_h = weak.clone();
@@ -5643,13 +5985,20 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
                 return;
             }
             let profile_open = ui.get_profile_open();
-            if profile_open && text.chars().next() == Some(char::from(slint::private_unstable_api::re_exports::Key::Return)) {
+            let enter = text.chars().next() == Some(char::from(slint::private_unstable_api::re_exports::Key::Return));
+            if profile_open && enter {
                 if !repeat {
                     create_offline_profile(&ui, &state);
                 }
                 return;
             }
-            let search_open = ui.get_search_open() || profile_open;
+            if ui.get_value_open() && enter {
+                if !repeat {
+                    value_submit(&ui, &state);
+                }
+                return;
+            }
+            let search_open = text_entry_open(&ui);
             let on_home = ui.get_section_index() == 0
                 && !search_open && !ui.get_details_open() && !ui.get_guide_open();
             match map_key(&text, shift, search_open) {
@@ -5735,7 +6084,7 @@ mod tests {
     fn keyboard_layout_covers_all_keys() {
         let total: usize = KB_ROWS.iter().sum();
         assert_eq!(total, KB_KEY_CHARS.len(), "KB_ROWS and KB_KEY_CHARS must agree");
-        assert_eq!(total, 39);
+        assert_eq!(total, 45);
     }
 
     #[test]
@@ -5749,24 +6098,24 @@ mod tests {
 
     #[test]
     fn kb_special_key_positions() {
-        assert_eq!(kb_locate(36), (3, 7)); // backspace ends row 3 (ZXCVBNM+⌫)
-        assert_eq!(kb_locate(37), (4, 0)); // SPACE
-        assert_eq!(kb_locate(38), (4, 1)); // DONE
-        assert_eq!(KB_KEY_CHARS[36], "\u{7f}");
-        assert_eq!(KB_KEY_CHARS[37], " ");
+        assert_eq!(kb_locate(39), (3, 9)); // backspace ends row 3 (ZXCVBNM.-⌫)
+        assert_eq!(kb_locate(43), (4, 3)); // SPACE after : / ,
+        assert_eq!(kb_locate(44), (4, 4)); // DONE
+        assert_eq!(KB_KEY_CHARS[39], "\u{7f}");
+        assert_eq!(KB_KEY_CHARS[43], " ");
     }
 
     #[test]
     fn kb_row_boundaries() {
-        // Row 0: digits, row 1: QWERTYUIOP, row 2: ASDFGHJKL.
+        // Row 0: digits, row 1: QWERTYUIOP, row 2: ASDFGHJKL_.
         assert_eq!(KB_KEY_CHARS[0], "1");
         assert_eq!(KB_KEY_CHARS[9], "0");
         assert_eq!(KB_KEY_CHARS[10], "Q");
         assert_eq!(KB_KEY_CHARS[19], "P");
         assert_eq!(KB_KEY_CHARS[20], "A");
         assert_eq!(KB_KEY_CHARS[28], "L");
-        assert_eq!(KB_KEY_CHARS[29], "Z");
-        assert_eq!(KB_KEY_CHARS[35], "M");
+        assert_eq!(KB_KEY_CHARS[30], "Z");
+        assert_eq!(KB_KEY_CHARS[36], "M");
     }
 
     /// Minimal GameRow for sort tests: (id, last_played_at, playtime_secs,

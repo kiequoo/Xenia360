@@ -172,6 +172,47 @@ state (native + Windows target) and a `PROGRESS.md` update.
 - [ ] Run the QA checklist on real Windows hardware (user task — needs a
       physical machine, Xbox controller, and Xenia Canary + game titles)
 
+## M7 — Every Xenia option, and Xenia360 updating itself
+
+- [x] Every Xenia Canary and Xenia Edge option, for all games or one game
+      (2026-12-14). `tools/gen-xenia-options.py` reads the `DEFINE_*` config
+      variables from both sources and keeps an option for a build only when
+      its Windows release executable has it. Output:
+      `src/emulator/xenia_options/data.rs` (369 options; regenerate when the
+      emulators add options). Hidden behind **Advanced settings** (Y on the
+      Xenia settings page, off by default), so the pages look as before until
+      it is turned on. Values are per-launch flags like the other settings.
+- [x] Xenia360 updates itself (2026-12-14, `src/selfupdate.rs` +
+      `src/app/update.rs`). How it works:
+  - **Check.** `GET https://api.github.com/repos/xenia-360/Xenia360/releases/latest`
+    (skips drafts and pre-releases); the tag `vX.Y.Z` is compared with
+    `CARGO_PKG_VERSION` as numbers. Release builds check by themselves at
+    most once a day (`AppSettings.update_checked_at`), 8 s after start;
+    Settings › XENIA360 › Update Xenia360 checks on demand. Development
+    builds never check by themselves.
+  - **Prompt.** The confirm dialog with Update / Later (Later is focused),
+    the version you have and the first paragraph of the release notes
+    (up to 100 characters). The daily check shows it only when no game is
+    running and no other prompt is open, else it posts a status line and
+    the Settings row reads "X.Y.Z available · Install". Never installs
+    while a game runs.
+  - **Download.** The asset named `xenia360-X.Y.Z-windows-x86_64.zip` or
+    `-linux-x86_64.tar.gz`, into a staging folder beside the program;
+    size and GitHub's `sha256` digest are checked, and an asset without a
+    digest is refused. A folder Xenia360 can't write (Program Files, a
+    system package) stops here with a pointer to the releases page.
+  - **Install.** Only `<folder>/xenia360(.exe)` is read from the archive,
+    and it must start like a program (MZ / ELF). The running file is
+    renamed to `xenia360(.exe).old`, the new one moved in, and started with
+    `--updated-from X.Y.Z`. If it closes within 4 s the old file is put
+    back; otherwise the old version quits. The new version says
+    "Xenia360 updated from … to …" and deletes the `.old` file after 10 s
+    (retrying while Windows still holds it).
+  - **Release side.** Keep the asset names stable, bump `Cargo.toml` to the
+    tag, and start the release notes with a short paragraph: it is what
+    the prompt shows. The first release with the updater is 0.1.4, so 0.1.3
+    and older users update by hand once.
+
 ## Risk register
 
 | Risk | Mitigation |

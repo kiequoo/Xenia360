@@ -34,7 +34,19 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: Build the dashboard
-        run: cargo build --release --locked
+        run: |
+          # A tag such as v0.1.4-arm64.2 sets the revision the dashboard
+          # compares with when it looks for its own updates; other builds are 0.
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tag="${GITHUB_REF_NAME}"
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+            case "$tag" in
+              "v${version}-arm64."[0-9]*) ;;
+              *) echo "Tag $tag does not match Cargo.toml version $version" >&2; exit 1 ;;
+            esac
+            export XENIA360_ARM64_REVISION="${tag##*.}"
+          fi
+          cargo build --release --locked
 
       - name: Build the AppImage
         run: |
@@ -86,7 +98,12 @@ jobs:
           name: xenia360-linux-arm64
       - name: Write the release notes
         run: |
-          echo "The emulator is not included. Open Settings and choose Update Xenia Edge to download the latest [Xenia Nexus](https://github.com/kiequoo/Xenia-Nexus/releases/latest) (AGPL-3.0; Xenia parts BSD-3-Clause)." > notes.md
+          cat > notes.md <<'EOF'
+          Xenia360 for arm64 Linux handhelds. The emulator is not included: on first start the dashboard downloads the latest [Xenia Nexus](https://github.com/kiequoo/Xenia-Nexus/releases/latest) (AGPL-3.0; Xenia parts BSD-3-Clause), and tells you when a newer one is out (Settings > Update Xenia Edge).
+
+          Xenia360 updates itself from these releases: Settings > Update Xenia360.
+          EOF
+          sed -i 's/^          //' notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: Xenia360-arm64.AppImage
