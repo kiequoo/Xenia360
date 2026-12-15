@@ -60,6 +60,7 @@ export struct GameEntry {
     icon: image,
     has-icon: bool,
     favorite: bool,
+    steam: bool,           // the game is a Steam shortcut
     compatibility: string, // e.g. "Playable", "Nothing", "Unknown"
     developer: string,
     genre: string,
@@ -837,6 +838,7 @@ component GamePage inherits Rectangle {
     callback play();
     callback favorite();
     callback artwork();
+    callback steam();
     callback tab-clicked(int);
     callback row-clicked(int);
 
@@ -929,6 +931,15 @@ component GamePage inherits Rectangle {
                 focused: root.focus-index == 2;
                 scale: root.s;
                 clicked => { root.artwork(); }
+            }
+            // Not a stop on the focus row: the Back button (G on a keyboard) or a click.
+            PillButton {
+                key-label: root.controller ? "BACK" : "G";
+                label: root.game.steam ? "In Steam" : "Add to Steam";
+                tall: true;
+                focused: false;
+                scale: root.s;
+                clicked => { root.steam(); }
             }
         }
         HorizontalLayout {
@@ -1130,6 +1141,7 @@ component GamePage inherits Rectangle {
         }
         FooterHint { scale: root.s; key-label: "Y"; label: "Favorite"; interactive: true; clicked => { root.favorite(); } }
         FooterHint { scale: root.s; key-label: "X"; label: "Artwork"; interactive: true; clicked => { root.artwork(); } }
+        FooterHint { scale: root.s; key-label: root.controller ? "BACK" : "G"; label: root.game.steam ? "In Steam" : "Add to Steam"; interactive: true; clicked => { root.steam(); } }
         FooterHint { scale: root.s; key-label: root.controller ? "LB RB" : "Tab"; label: "Tabs"; }
         FooterHint { scale: root.s; key-label: root.controller ? "B" : "Esc"; label: "Back"; }
     }
@@ -1493,6 +1505,7 @@ export component AppWindow inherits Window {
     callback back-requested();
     callback keyboard-char(string);
     callback favorite-toggled(int);
+    callback steam-toggled(int);
     callback view-mode-changed(ViewMode);
     callback choose-library-folder();
     callback rescan-library();
@@ -2914,6 +2927,7 @@ export component AppWindow inherits Window {
         play => { root.launch-selected(); }
         favorite => { root.favorite-toggled(root.details-sel); }
         artwork => { root.import-cover(root.details-sel); }
+        steam => { root.steam-toggled(root.details-sel); }
         tab-clicked(i) => { root.details-tab-clicked(i); }
         row-clicked(i) => { root.row-clicked(i); }
     }

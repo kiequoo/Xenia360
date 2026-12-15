@@ -306,8 +306,8 @@ Row indices for focus checks: 0 Xenia exe · 1–6 global overrides ·
 
 ## Steam shortcuts (per game, and while Steam runs)
 
-1. Steam closed: Settings › Add to Steam adds Xenia360; a game's page › Game
-   settings › Steam (last row) adds that game. Start Steam: both are in the
+1. Steam closed: Settings › Add to Steam adds Xenia360; a game's page › Add to Steam
+   (the button after Artwork; Back on a controller, G on a keyboard) adds that game. Start Steam: both are in the
    library with artwork, and the game's launch options end in
    `--launch '<path>'`. Launching it from Steam starts the game with no
    dashboard, and its playtime shows in Xenia360 afterwards. The previous
@@ -326,3 +326,7 @@ Row indices for focus checks: 0 Xenia exe · 1–6 global overrides ·
    `/usr/libexec/armada/armada-game-launch %command%`, and Vela/performance
    profiles are per game.
 6. `xenia360 --launch <path not in the library>` prints why and exits 2.
+7. From a game's Steam shortcut, hold the exit combo (LB + RB + X): Xenia
+   closes and Steam shows the game as stopped. If its window ignores the
+   request (gamescope), it is asked to end after about 6 s and ended after
+   6 s more.

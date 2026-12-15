@@ -9,11 +9,13 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{app_data_dir, backups_root, content_root_for, emulator, game_command, prepare_settings, watch_xenia_log};
 use crate::config::AppSettings;
+use crate::controller::{self, ControllerEvent};
 use crate::library::cache::{Cache, GameRow};
 use crate::steam::LAUNCH_FLAG;
 
@@ -22,6 +24,80 @@ use crate::steam::LAUNCH_FLAG;
 pub fn requested(args: &[String]) -> Option<Option<&str>> {
     let at = args.iter().position(|a| a == LAUNCH_FLAG)?;
     Some(args.get(at + 1).map(String::as_str).filter(|a| !a.starts_with("--")))
+}
+
+/// How long Xenia gets to close after each request before the next, firmer one.
+const CLOSE_GRACE: Duration = Duration::from_secs(6);
+
+/// Start the controller and close the game when the exit combo (LB + RB + X
+/// by default) is held, as the dashboard does. Dropping the result stops it.
+fn listen_for_exit_combo(combo: &str, pid: u32, ended: Arc<AtomicBool>) -> Option<controller::Shutdown> {
+    // XENIA360_NO_CONTROLLER=1 leaves controllers alone, as in the dashboard.
+    if std::env::var_os("XENIA360_NO_CONTROLLER").is_some_and(|v| v == "1") {
+        return None;
+    }
+    let mask = Arc::new(AtomicU16::new(controller::combo_mask(combo).unwrap_or(0)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shutdown = controller::start(tx, mask);
+    std::thread::spawn(move || {
+        let closing = AtomicBool::new(false);
+        while let Ok(event) = rx.recv() {
+            if event == ControllerEvent::Combo && !closing.swap(true, Ordering::Relaxed) {
+                let ended = Arc::clone(&ended);
+                std::thread::spawn(move || close_game(pid, &ended, emulator::close_gracefully, CLOSE_GRACE));
+            }
+        }
+    });
+    Some(shutdown)
+}
+
+/// Ask Xenia to close its window. Without a dashboard nobody can "close it
+/// manually", and a window manager may not carry the request (gamescope), so
+/// if it is still running after `grace` it is asked to end, then ended.
+fn close_game(pid: u32, ended: &AtomicBool, graceful: impl Fn(u32) -> bool, grace: Duration) {
+    if !graceful(pid) {
+        eprintln!("xenia360: could not ask Xenia's window to close");
+    }
+    if wait_for(ended, grace) {
+        return;
+    }
+    eprintln!("xenia360: Xenia is still running; asking it to end");
+    end_process(pid, false);
+    if wait_for(ended, grace) {
+        return;
+    }
+    eprintln!("xenia360: ending Xenia");
+    end_process(pid, true);
+}
+
+/// Wait up to `limit` for `ended`; true once it is set.
+fn wait_for(ended: &AtomicBool, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if ended.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ended.load(Ordering::Relaxed)
+}
+
+/// SIGTERM (or SIGKILL when `force`); on Windows `taskkill`.
+fn end_process(pid: u32, force: bool) {
+    let mut cmd;
+    if cfg!(windows) {
+        cmd = std::process::Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T"]);
+        if force {
+            cmd.arg("/F");
+        }
+    } else {
+        cmd = std::process::Command::new("kill");
+        cmd.args([if force { "-KILL" } else { "-TERM" }, &pid.to_string()]);
+    }
+    if let Err(e) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        eprintln!("xenia360: could not end process {pid}: {e}");
+    }
 }
 
 /// The library row for the game at `path`.
@@ -62,11 +138,16 @@ fn launch_in(data_dir: &Path, game: &str) -> Result<i32, String> {
     let mut child = cmd.spawn().map_err(|e| format!("failed to start Xenia: {e}"))?;
     let module_hashes = Arc::new(Mutex::new(Vec::new()));
     let reader = child.stdout.take().and_then(|stdout| watch_xenia_log(stdout, Arc::clone(&module_hashes)));
+    // No dashboard is up to hear the exit combo, so listen for it here.
+    let ended = Arc::new(AtomicBool::new(false));
+    let _controller = listen_for_exit_combo(&settings.exit_combo, child.id(), Arc::clone(&ended));
 
     if let Err(e) = cache.record_launch(row.id, super::now_unix()) {
         eprintln!("xenia360: could not record game launch: {e}");
     }
-    let status = child.wait().map_err(|e| format!("could not wait for Xenia: {e}"))?;
+    let status = child.wait();
+    ended.store(true, Ordering::Relaxed);
+    let status = status.map_err(|e| format!("could not wait for Xenia: {e}"))?;
     if let Some(reader) = reader {
         let _ = reader.join();
     }
@@ -153,5 +234,44 @@ mod tests {
 
         let other = launch_in(&data, "/nowhere.iso").unwrap_err();
         assert!(other.contains("isn't in the library"));
+    }
+
+    #[cfg(unix)]
+    fn running(script: &str) -> std::process::Child {
+        std::process::Command::new("sh").args(["-c", script]).spawn().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_game_that_ignores_the_window_request_is_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        // The window request is never delivered (as under gamescope).
+        let mut child = running("sleep 30");
+        let ended = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let ended = Arc::clone(&ended);
+            let pid = child.id();
+            std::thread::spawn(move || close_game(pid, &ended, |_| false, Duration::from_millis(200)))
+        };
+        let started = Instant::now();
+        let status = child.wait().unwrap();
+        ended.store(true, Ordering::Relaxed);
+        waiter.join().unwrap();
+        assert_eq!(status.signal(), Some(15), "ended by SIGTERM");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_game_that_closes_by_itself_is_left_alone() {
+        let ended = AtomicBool::new(false);
+        let mut child = running("sleep 0.2");
+        let pid = child.id();
+        std::thread::scope(|scope| {
+            scope.spawn(|| close_game(pid, &ended, |_| true, Duration::from_secs(3)));
+            let status = child.wait().unwrap();
+            ended.store(true, Ordering::Relaxed);
+            assert!(status.success(), "not signalled: {status:?}");
+        });
     }
 }

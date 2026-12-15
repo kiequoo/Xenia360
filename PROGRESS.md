@@ -2,6 +2,21 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-15 — Steam button on the game page; `--launch` listens for the exit combo
+
+- Found on the Odin 3: a game started from its Steam shortcut ignored the exit
+  combo. `--launch` has no dashboard, so nothing read the controller. It now
+  starts the controller backend and, on the configured combo, closes Xenia the
+  way the dashboard does (`emulator::close_gracefully`); if the window request
+  isn't carried (gamescope) Xenia is sent SIGTERM after 6 s and SIGKILL after 6 s
+  more (`taskkill` on Windows). `XENIA360_NO_CONTROLLER=1` still turns it off.
+- "Add to Steam" moved out of the last row of Game settings to a button beside
+  Play / Favorite / Artwork (`In Steam` once added), with a footer hint. It is
+  not a stop on the focus row: Back (G on a keyboard) or a click activates it, so
+  the focus indices and `DetailsLayout` are unchanged. `GameEntry` gained `steam`.
+- Tests: a game that ignores the close request is ended; one that closes by itself
+  is left alone. 179 pass.
+
 ## 2026-12-15 — Steam shortcuts per game, and while Steam is running
 
 - `src/steam.rs` stays where it is (so upstream edits to it still merge) and gains the `src/steam/live.rs` submodule. `Spec` describes a

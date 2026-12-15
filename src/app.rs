@@ -676,7 +676,8 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
     // open tab's grid (see DetailsLayout). Opening lands on PLAY. Left/Right
     // walk the actions; Down enters the tab's grid, where the arrows move
     // and Up from the top line returns to the actions. LB/RB switch tabs.
-    // A activates, Y favorites, X imports artwork, Start plays, B closes.
+    // A activates, Y favorites, X imports artwork, Start plays, Back adds the
+    // game to Steam, B closes.
     if ui.get_details_open() {
         let focus = ui.get_details_focus();
         match ev {
@@ -696,6 +697,7 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
             }
             ControllerEvent::X => details_activate(ui, state, 2),
             ControllerEvent::Start => details_activate(ui, state, 0),
+            ControllerEvent::Back => steam_game(ui, state, ui.get_selected_index() as usize),
             ControllerEvent::B => ui.set_details_open(false),
             _ => {}
         }
@@ -3004,7 +3006,8 @@ fn steam_edit(ui: &AppWindow, state: &Shared, add: bool) {
 fn steam_game(ui: &AppWindow, state: &Shared, view_index: usize) {
     let (row, in_steam) = {
         let st = state.lock().unwrap();
-        let row = st.rows[st.view[view_index]].clone();
+        let Some(&at) = st.view.get(view_index) else { return };
+        let row = st.rows[at].clone();
         let in_steam = STEAM_GAMES.lock().unwrap().contains(&row.path);
         (row, in_steam)
     };
@@ -3881,11 +3884,6 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
         xs_open(ui, state, Some(row_id));
         return;
     }
-    // The row after the curated settings is the game's Steam shortcut.
-    if row as usize == 2 + emulator::config::curated_order().len() {
-        steam_game(ui, state, idx);
-        return;
-    }
     let Some(id) = emulator::config::curated_order().get((row - 2).max(0) as usize).copied() else { return };
     {
         let st = state.lock().unwrap();
@@ -4483,23 +4481,6 @@ fn emulator_row(ovr: &emulator::config::GameOverrides, active: Build, installed:
     }
 }
 
-/// The game tab's last row: this game as its own Steam shortcut, so Steam's
-/// per-game settings (performance profile, controller layout, plugins such as
-/// Vela's frame generation) apply to it. It follows the curated settings.
-fn steam_row(in_steam: bool) -> PatchEntry {
-    PatchEntry {
-        name: "Steam".into(),
-        detail: if in_steam {
-            "In Steam as its own shortcut: its performance profile, controller layout and plugins are this game's. A removes it."
-        } else {
-            "Adds this game to Steam as its own shortcut, so Steam's per-game settings, controller layout and plugins apply to it. Works while Steam runs."
-        }
-        .into(),
-        enabled: in_steam,
-        state: if in_steam { "In Steam" } else { "Add" }.into(),
-    }
-}
-
 /// The game tab's Advanced settings row: Off, or On (with how many of the
 /// game's settings are set); A turns it on and opens every Xenia setting.
 fn all_settings_row(ovr: &emulator::config::GameOverrides, advanced: bool) -> PatchEntry {
@@ -4553,7 +4534,6 @@ fn game_entry_from_row(
     let settings_rows_head = [emulator, all_settings_row(&ovr, advanced)];
     let mut settings_rows = settings_rows_head.to_vec();
     settings_rows.extend(setting_rows(&ovr, Some(global), game));
-    settings_rows.push(steam_row(STEAM_GAMES.lock().unwrap().contains(&row.path)));
     let patch_summary = patch_summary(&page.patches);
     GameEntry {
         library_key: row.id.to_string().into(),
@@ -4564,6 +4544,7 @@ fn game_entry_from_row(
         icon: if cover.is_none() { game_icon(row) } else { None }.unwrap_or_default(),
         cover: cover.unwrap_or_default(),
         favorite: row.favorite,
+        steam: STEAM_GAMES.lock().unwrap().contains(&row.path),
         compatibility: row.compatibility.clone().unwrap_or_else(|| "Unknown".into()).into(),
         developer: row.developer.clone().unwrap_or_default().into(),
         genre: row.genre.clone().unwrap_or_default().into(),
@@ -6005,6 +5986,16 @@ fn wire_callbacks(ui: &AppWindow, state: Shared) {
             do_toggle_favorite(&ui, &state, index);
         });
     }
+    {
+        let weak = weak.clone();
+        let state = Arc::clone(&state);
+        ui.on_steam_toggled(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if index >= 0 {
+                steam_game(&ui, &state, index as usize);
+            }
+        });
+    }
 
     // --- Details: manual artwork import (offline fallback) ------------------
     // Copies a local image into the artwork cache and points the game at it —
@@ -6339,18 +6330,6 @@ mod tests {
         assert!(game_command(&row, &none).unwrap_err().contains("is missing. Install it in Settings"));
         row.path = dir.path().join("gone.iso").to_string_lossy().into_owned();
         assert_eq!(game_command(&row, &settings).unwrap_err(), "Game file is missing — try rescanning");
-    }
-
-    #[test]
-    fn the_steam_row_is_the_last_row_of_the_game_settings_tab() {
-        // cycle_override finds it as the row after Emulator, Advanced settings
-        // and the curated settings.
-        let ovr = emulator::config::GameOverrides::default();
-        let rows = setting_rows(&ovr, None, Build::Edge).len();
-        assert_eq!(rows, emulator::config::curated_order().len());
-        let entry = steam_row(false);
-        assert_eq!((entry.name.as_str(), entry.state.as_str()), ("Steam", "Add"));
-        assert_eq!(steam_row(true).state.as_str(), "In Steam");
     }
 
     #[test]
