@@ -1,5 +1,6 @@
 //! Read Linux gamepads without taking exclusive access from Xenia.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,13 +29,15 @@ pub(super) fn start(tx: Sender<ControllerEvent>, combo: Arc<AtomicU16>) -> Shutd
         .name("xenia360-evdev".into())
         .spawn(move || {
             let mut pads: [Option<Gamepad>; PAD_COUNT] = std::array::from_fn(|_| None);
+            let filter = DeviceFilter::from_env();
+            let mut skipped = HashSet::new();
             let start = Instant::now();
             let mut next_scan = start;
 
             while !flag.load(Ordering::Relaxed) {
                 let now = Instant::now();
                 if now >= next_scan {
-                    discover(&mut pads);
+                    discover(&mut pads, &filter, &mut skipped);
                     next_scan = now + DISCOVERY_INTERVAL;
                 }
 
@@ -64,10 +67,16 @@ pub(super) fn start(tx: Sender<ControllerEvent>, combo: Arc<AtomicU16>) -> Shutd
     Shutdown(stopped)
 }
 
-fn discover(pads: &mut [Option<Gamepad>; PAD_COUNT]) {
+fn discover(
+    pads: &mut [Option<Gamepad>; PAD_COUNT],
+    filter: &DeviceFilter,
+    skipped: &mut HashSet<PathBuf>,
+) {
     let Ok(entries) = fs::read_dir("/dev/input") else {
         return;
     };
+    // Forget filtered devices that went away, so a re-plugged one is judged again.
+    skipped.retain(|path| path.exists());
     for entry in entries.flatten() {
         let Some(slot) = pads.iter().position(Option::is_none) else {
             break;
@@ -76,17 +85,99 @@ fn discover(pads: &mut [Option<Gamepad>; PAD_COUNT]) {
             continue;
         }
         let path = entry.path();
-        if pads.iter().flatten().any(|pad| pad.path == path) {
+        if skipped.contains(&path) || pads.iter().flatten().any(|pad| pad.path == path) {
             continue;
         }
-        if let Ok(Some(gamepad)) = Gamepad::open(path) {
-            eprintln!(
-                "xenia360: controller connected: {}",
-                gamepad.device.name().unwrap_or("Gamepad")
-            );
+        if let Ok(Some(gamepad)) = Gamepad::open(path.clone()) {
+            let id = gamepad.device.input_id();
+            let name = gamepad.device.name().unwrap_or("Gamepad");
+            if !filter.allows(id.vendor(), id.product()) {
+                eprintln!(
+                    "xenia360: controller ignored (Steam/SDL device filter): {name} {:04x}:{:04x}",
+                    id.vendor(),
+                    id.product()
+                );
+                skipped.insert(path);
+                continue;
+            }
+            eprintln!("xenia360: controller connected: {name}");
             pads[slot] = Some(gamepad);
         }
     }
+}
+
+/// Which devices to read, following the variables SDL honours. Steam sets them
+/// for everything it launches: with Steam Input on it allows its own virtual
+/// pads and ignores the real devices they stand in for, so a press is not read
+/// from both.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DeviceFilter {
+    allow_steam_virtual: bool,
+    ignore: Vec<(u16, u16)>,
+    except: Vec<(u16, u16)>,
+}
+
+const PRODUCT_STEAM_VIRTUAL_GAMEPAD: u16 = 0x11ff;
+
+impl DeviceFilter {
+    fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok();
+        Self::from_values(
+            var("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD").as_deref(),
+            var("SDL_GAMECONTROLLER_IGNORE_DEVICES").as_deref(),
+            var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").as_deref(),
+        )
+    }
+
+    fn from_values(allow: Option<&str>, ignore: Option<&str>, except: Option<&str>) -> Self {
+        Self {
+            allow_steam_virtual: allow.is_some_and(parse_bool),
+            ignore: ignore.map(parse_vid_pid_list).unwrap_or_default(),
+            except: except.map(parse_vid_pid_list).unwrap_or_default(),
+        }
+    }
+
+    /// Same order of checks as SDL's `SDL_ShouldIgnoreGamepad`.
+    fn allows(&self, vendor: u16, product: u16) -> bool {
+        if vendor == VENDOR_VALVE && product == PRODUCT_STEAM_VIRTUAL_GAMEPAD {
+            return self.allow_steam_virtual;
+        }
+        if !self.except.is_empty() {
+            return self.except.contains(&(vendor, product));
+        }
+        !self.ignore.contains(&(vendor, product))
+    }
+}
+
+/// SDL's string booleans: empty, "0" and "false" are false, anything else true.
+fn parse_bool(value: &str) -> bool {
+    let value = value.trim();
+    !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false"))
+}
+
+/// Parses `0xAAAA/0xBBBB,0xCCCC/0xDDDD`, or `@path` naming a file that holds
+/// such a list. Malformed entries are skipped.
+fn parse_vid_pid_list(value: &str) -> Vec<(u16, u16)> {
+    let from_file;
+    let value = match value.trim().strip_prefix('@') {
+        Some(path) => {
+            from_file = fs::read_to_string(path).unwrap_or_default();
+            from_file.as_str()
+        }
+        None => value,
+    };
+    let hex = |part: &str| {
+        let part = part.trim();
+        let digits = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")).unwrap_or(part);
+        u16::from_str_radix(digits, 16).ok()
+    };
+    value
+        .split([',', '\n'])
+        .filter_map(|entry| {
+            let (vendor, product) = entry.split_once('/')?;
+            Some((hex(vendor)?, hex(product)?))
+        })
+        .collect()
 }
 
 struct Gamepad {
@@ -346,5 +437,53 @@ mod tests {
         input.set_axis(AbsoluteAxisCode::ABS_HAT0Y, -1);
         input.set_axis(AbsoluteAxisCode::ABS_HAT0Y, 0);
         assert_eq!(input.sample().buttons, BTN_DPAD_UP);
+    }
+
+    #[test]
+    fn parses_sdl_vid_pid_lists() {
+        assert_eq!(
+            parse_vid_pid_list("0x045e/0x0b13, 0X28DE/0x12F0,junk,0x1/,/0x2,0xzz/0x1"),
+            vec![(0x045e, 0x0b13), (0x28de, 0x12f0)]
+        );
+        assert!(parse_vid_pid_list("").is_empty());
+    }
+
+    #[test]
+    fn string_booleans_follow_sdl() {
+        assert!(parse_bool("1"));
+        assert!(parse_bool("true"));
+        assert!(!parse_bool(""));
+        assert!(!parse_bool("0"));
+        assert!(!parse_bool("FALSE"));
+    }
+
+    #[test]
+    fn filter_without_steam_ignores_only_its_virtual_pad() {
+        let filter = DeviceFilter::from_values(None, None, None);
+        assert!(!filter.allows(0x28de, 0x11ff));
+        assert!(filter.allows(0x045e, 0x0b13));
+        assert!(filter.allows(0x2020, 0x3001));
+    }
+
+    #[test]
+    fn filter_under_steam_input_keeps_the_virtual_pads_only() {
+        // What Steam sets for a shortcut with Steam Input on.
+        let filter =
+            DeviceFilter::from_values(Some("1"), Some("0x045e/0x0b13,0x28de/0x12f0"), None);
+        assert!(filter.allows(0x28de, 0x11ff));
+        assert!(!filter.allows(0x045e, 0x0b13));
+        assert!(!filter.allows(0x28de, 0x12f0));
+        assert!(filter.allows(0x2020, 0x3001));
+    }
+
+    #[test]
+    fn filter_except_list_allows_only_listed_devices() {
+        let filter = DeviceFilter::from_values(Some("1"), None, Some("0x045e/0x0b13"));
+        assert!(filter.allows(0x045e, 0x0b13));
+        assert!(!filter.allows(0x2020, 0x3001));
+        // The virtual pad is decided by the allow flag, not the list.
+        assert!(filter.allows(0x28de, 0x11ff));
+        let filter = DeviceFilter::from_values(None, None, Some("0x28de/0x11ff"));
+        assert!(!filter.allows(0x28de, 0x11ff));
     }
 }
