@@ -659,9 +659,13 @@ impl GameOverrides {
     /// syntax; empty vec = pure Xenia defaults).
     pub fn launch_flags(&self) -> Vec<String> {
         let mut flags = Vec::new();
-        // Xenia default is windowed → only force fullscreen when explicitly on.
-        if self.fullscreen == Some(true) {
-            flags.push("--fullscreen".to_string());
+        // Pass fullscreen when explicitly set either way: the emulator's own
+        // config file can say `fullscreen = true`, so an explicit Off must
+        // override it with `--fullscreen=false` (default → no flag).
+        match self.fullscreen {
+            Some(true) => flags.push("--fullscreen".to_string()),
+            Some(false) => flags.push("--fullscreen=false".to_string()),
+            None => {}
         }
         // Xenia default is vsync on → only pass the flag when disabling.
         if self.vsync == Some(false) {
@@ -1163,14 +1167,15 @@ mod tests {
             o.launch_flags(),
             vec!["--fullscreen", "--vsync=false", "--gpu=d3d12"]
         );
-        // Explicit "on" values that match Xenia defaults are not passed.
+        // Explicit fullscreen Off is passed (it overrides the emulator's config
+        // file); vsync "on" matches the Xenia default and is not.
         let o = GameOverrides {
             fullscreen: Some(false),
             vsync: Some(true),
             gpu: None,
             ..Default::default()
         };
-        assert!(o.launch_flags().is_empty());
+        assert_eq!(o.launch_flags(), vec!["--fullscreen=false"]);
     }
 
     #[test]
