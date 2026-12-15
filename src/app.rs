@@ -337,6 +337,18 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         scan_dirs_async(&ui, Arc::clone(&state));
     }
 
+    // Xenia Nexus isn't bundled: fetch it on the first start. Later updates
+    // stay manual (Settings > Update Xenia Edge).
+    if emulator::nexus::ACTIVE && !emulator::bundled::is_active() {
+        let missing = {
+            let st = state.lock().unwrap();
+            !st.settings.build_path(Build::Edge).is_some_and(emulator::detect::is_launchable)
+        };
+        if missing {
+            action_download_xenia(&state, &ui.as_weak(), Build::Edge);
+        }
+    }
+
     // Header clock (NXE shows the time top-right).
     spawn_clock_thread(&ui);
 
