@@ -58,7 +58,7 @@ pub(super) fn startup(ui: &AppWindow, state: &Shared) {
         );
     }
     // The previous version of an update, or one left by an interrupted one.
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = selfupdate::program_path() {
         if selfupdate::old_path(&exe).exists() {
             std::thread::spawn(move || {
                 std::thread::sleep(KEEP_OLD_FOR);
@@ -172,10 +172,10 @@ fn prompt(ui: &AppWindow, state: &Shared, rel: Release) {
 /// "Update": download and verify `rel`, swap it in, start it, and close
 /// this version once the new one is up. Runs only with no game open.
 pub(super) fn install(ui: &AppWindow, state: &Shared, rel: Release) {
-    let exe = match std::env::current_exe() {
+    let exe = match selfupdate::program_path() {
         Ok(exe) => exe,
         Err(e) => {
-            ui.set_status_message(format!("Cannot find Xenia360's program file: {e}").into());
+            ui.set_status_message(e.into());
             return;
         }
     };
@@ -232,7 +232,12 @@ pub(super) fn install(ui: &AppWindow, state: &Shared, rel: Release) {
 /// up; if it doesn't, put this version back.
 fn start_new_version(exe: &Path) -> Result<(), String> {
     let here = selfupdate::label(selfupdate::current());
-    let mut child = match std::process::Command::new(exe).arg(UPDATED_FROM).arg(&here).spawn() {
+    let mut child = match std::process::Command::new(exe)
+        .arg(UPDATED_FROM)
+        .arg(&here)
+        // The AppImage's AppRun keeps an inherited APPDIR, which would be the old mount.
+        .env_remove("APPDIR")
+        .spawn() {
         Ok(child) => child,
         Err(e) => {
             let _ = selfupdate::roll_back(exe);

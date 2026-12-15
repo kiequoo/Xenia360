@@ -20,29 +20,48 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 /// Where the releases are published.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 const REPOSITORY: &str = "xenia-360/Xenia360";
+/// The arm64 Linux build is published by this fork, as `vX.Y.Z-arm64.N`.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const REPOSITORY: &str = "kiequoo/Xenia360";
 /// The page to send the player to when the program folder can't be written.
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 pub const RELEASES_PAGE: &str = "https://github.com/xenia-360/Xenia360/releases/latest";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub const RELEASES_PAGE: &str = "https://github.com/kiequoo/Xenia360/releases/latest";
 
-/// (major, minor, patch).
-pub type Version = (u64, u64, u64);
+/// (major, minor, patch, arm64 revision). The revision is 0 except for the
+/// arm64 Linux releases, which are tagged `vX.Y.Z-arm64.N`.
+pub type Version = (u64, u64, u64, u64);
 
-/// "0.1.4" or "v0.1.4" → (0, 1, 4).
+/// "0.1.4", "v0.1.4" or "v0.1.4-arm64.2" → (0, 1, 4, 0) / (0, 1, 4, 2).
 pub fn parse_version(text: &str) -> Option<Version> {
     let text = text.trim();
     let text = text.strip_prefix('v').unwrap_or(text);
-    let mut parts = text.split('.').map(|p| p.parse::<u64>().ok());
-    let version = (parts.next()??, parts.next()??, parts.next()??);
+    let (numbers, revision) = match text.split_once("-arm64.") {
+        Some((numbers, revision)) => (numbers, revision.parse::<u64>().ok()?),
+        None => (text, 0),
+    };
+    let mut parts = numbers.split('.').map(|p| p.parse::<u64>().ok());
+    let version = (parts.next()??, parts.next()??, parts.next()??, revision);
     parts.next().is_none().then_some(version)
 }
 
-/// This program's version.
+/// This program's version. An arm64 release build is told its revision by
+/// the workflow (`XENIA360_ARM64_REVISION`); other builds are revision 0.
 pub fn current() -> Version {
-    parse_version(env!("CARGO_PKG_VERSION")).expect("Cargo.toml version is X.Y.Z")
+    let (major, minor, patch, _) = parse_version(env!("CARGO_PKG_VERSION")).expect("Cargo.toml version is X.Y.Z");
+    let revision = option_env!("XENIA360_ARM64_REVISION").and_then(|r| r.parse().ok()).unwrap_or(0);
+    (major, minor, patch, revision)
 }
 
 pub fn label(v: Version) -> String {
-    format!("{}.{}.{}", v.0, v.1, v.2)
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        format!("{}.{}.{}-arm64.{}", v.0, v.1, v.2, v.3)
+    } else {
+        format!("{}.{}.{}", v.0, v.1, v.2)
+    }
 }
 
 /// A release newer than or equal to this program, with this platform's
@@ -63,12 +82,34 @@ impl Release {
     }
 }
 
+/// The arm64 Linux build, which this fork publishes as one AppImage.
+const ARM64: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+
+/// The release asset for `version` on this platform.
+fn asset_name(version: Version, suffix: &str) -> String {
+    if ARM64 { "Xenia360-arm64.AppImage".to_string() } else { format!("xenia360-{}-{suffix}", label(version)) }
+}
+
+/// The program file to replace: the AppImage on arm64 (`current_exe` is
+/// inside its read-only mount), the executable elsewhere.
+pub fn program_path() -> Result<PathBuf, String> {
+    if ARM64 {
+        return std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| "this copy of Xenia360 is not an AppImage, so it can't update itself".to_string());
+    }
+    std::env::current_exe().map_err(|e| format!("Cannot find Xenia360's program file: {e}"))
+}
+
 /// The end of this platform's asset name, after `xenia360-X.Y.Z-`.
 fn asset_suffix() -> Option<&'static str> {
     if cfg!(all(windows, target_arch = "x86_64")) {
         Some("windows-x86_64.zip")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("linux-x86_64.tar.gz")
+    } else if ARM64 {
+        Some("arm64.AppImage")
     } else {
         None
     }
@@ -101,7 +142,7 @@ fn parse_release(json: &str, suffix: &str) -> Result<Release, String> {
     let rel: GhRelease = serde_json::from_str(json).map_err(|e| format!("unexpected release data: {e}"))?;
     let version =
         parse_version(&rel.tag_name).ok_or_else(|| format!("release tag {} is not a version", rel.tag_name))?;
-    let name = format!("xenia360-{}-{suffix}", label(version));
+    let name = asset_name(version, suffix);
     let asset = rel
         .assets
         .into_iter()
@@ -194,6 +235,11 @@ fn download(
 /// Copy the executable out of a verified release archive to `out`. Only the
 /// file at `<folder>/xenia360(.exe)` is read; nothing else is unpacked.
 fn extract_executable(archive: &Path, out: &Path) -> Result<(), String> {
+    if ARM64 {
+        // The asset is the program itself.
+        fs::rename(archive, out).map_err(|e| e.to_string())?;
+        return check_program(out);
+    }
     let wanted = executable_name();
     let is_ours = |path: &Path| {
         let parts: Vec<_> = path.components().collect();
@@ -237,6 +283,12 @@ fn extract_executable(archive: &Path, out: &Path) -> Result<(), String> {
     if !found {
         return Err(format!("the download has no {wanted}"));
     }
+    check_program(out)
+}
+
+/// `out` must be a program for this system; make it executable.
+fn check_program(out: &Path) -> Result<(), String> {
+    let wanted = executable_name();
     let mut magic = [0u8; 4];
     use std::io::Read;
     fs::File::open(out).and_then(|mut f| f.read_exact(&mut magic)).map_err(|e| e.to_string())?;
@@ -324,16 +376,21 @@ mod tests {
 
     #[test]
     fn versions_compare_as_numbers() {
-        assert_eq!(parse_version("v0.1.4"), Some((0, 1, 4)));
+        assert_eq!(parse_version("v0.1.4"), Some((0, 1, 4, 0)));
+        assert_eq!(parse_version("v0.1.4-arm64.2"), Some((0, 1, 4, 2)));
+        assert_eq!(parse_version("0.1.4-arm64."), None);
+        assert!(parse_version("0.1.4-arm64.10").unwrap() > parse_version("0.1.4-arm64.9").unwrap());
+        assert!(parse_version("0.1.5-arm64.1").unwrap() > parse_version("0.1.4-arm64.9").unwrap());
         assert_eq!(parse_version("0.1"), None);
         assert_eq!(parse_version("0.1.4.1"), None);
         assert!(parse_version("0.1.10").unwrap() > parse_version("0.1.9").unwrap());
     }
 
     #[test]
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
     fn picks_this_platforms_asset_and_requires_a_checksum() {
         let rel = parse_release(JSON, "linux-x86_64.tar.gz").unwrap();
-        assert_eq!(rel.version, (0, 2, 10));
+        assert_eq!(rel.version, (0, 2, 10, 0));
         assert_eq!(rel.url, "https://example.invalid/l.tar.gz");
         assert!(parse_release(JSON, "windows-x86_64.zip").unwrap_err().contains("checksum"));
         assert!(parse_release(JSON, "mac.zip").is_err());
@@ -367,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
     fn only_the_program_file_is_taken_from_the_archive() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("a");
@@ -400,5 +458,24 @@ mod tests {
         let out = dir.path().join("out");
         extract_executable(&archive, &out).unwrap();
         assert_eq!(fs::read(&out).unwrap(), program);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn arm64_updates_from_the_appimage_release() {
+        let json = r#"{"tag_name": "v0.1.5-arm64.3", "body": "x", "assets": [
+            {"name": "Xenia360-arm64.AppImage", "browser_download_url": "https://example.invalid/a", "size": 5,
+             "digest": "sha256:00"}]}"#;
+        let rel = parse_release(json, asset_suffix().unwrap()).unwrap();
+        assert_eq!(rel.version, (0, 1, 5, 3));
+        assert_eq!(label(rel.version), "0.1.5-arm64.3");
+        assert_eq!(rel.url, "https://example.invalid/a");
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("download"), dir.path().join("xenia360"));
+        fs::write(&from, b"\x7fELFrest").unwrap();
+        extract_executable(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"\x7fELFrest");
+        fs::write(&from, b"nope").unwrap();
+        assert!(extract_executable(&from, &dir.path().join("bad")).is_err());
     }
 }

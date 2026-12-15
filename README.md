@@ -80,9 +80,11 @@ This fork adds `Xenia360-arm64.AppImage` for arm64 Linux handhelds, tested on an
 running Armada OS. Get it from [this fork's releases](https://github.com/kiequoo/Xenia360/releases).
 
 It works like upstream, but the emulator is [Xenia Nexus](https://github.com/kiequoo/Xenia-Nexus)
-(AGPL-3.0; Xenia parts BSD-3-Clause), the arm64 build of Xenia Edge. On first start, open Settings
-and choose **Update Xenia Edge**: the dashboard downloads the latest Nexus release and checks its
-sha256. Run the same row later to update. Changes from upstream Xenia360:
+(AGPL-3.0; Xenia parts BSD-3-Clause), the arm64 build of Xenia Edge. On first start the dashboard
+downloads the latest Nexus release and checks its sha256, and it tells you when a newer one is out
+(Settings > **Update Xenia Edge**). The dashboard updates itself from this fork's releases
+(Settings > **Update Xenia360**; run the AppImage from its own file, not unpacked).
+Changes from upstream Xenia360:
 
 - Xenia Edge is Xenia Nexus, and there is no Canary. Settings Nexus doesn't have are hidden.
 - Files and folders can be browsed with the controller.
