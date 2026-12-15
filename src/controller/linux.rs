@@ -107,9 +107,7 @@ impl Gamepad {
 
         device.set_nonblocking(true)?;
         let mut input = GamepadInput {
-            // The xpad driver uses the Xbox letter codes for X and Y.
-            // Standard Linux gamepads use positions (west and north).
-            xbox_letter_codes: uses_xpad_driver(&path),
+            face_layout: FaceLayout::detect(&device, &path),
             ..GamepadInput::default()
         };
         for (axis, info) in device.get_absinfo()? {
@@ -163,6 +161,47 @@ impl Gamepad {
     }
 }
 
+/// How a device names its four face buttons. Linux has two conventions, and
+/// Nintendo hardware adds a third set of labels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FaceLayout {
+    /// Codes are positions with Xbox labels: south A, east B, west X, north Y.
+    #[default]
+    Positional,
+    /// Codes are already the logical Xbox button: BTN_NORTH (BTN_X) is X and
+    /// BTN_WEST (BTN_Y) is Y. The xpad driver does this, and so do virtual pads
+    /// that imitate an Xbox 360 pad, such as Steam Input or InputPlumber. Whatever
+    /// made the pad has already applied the user's Xbox or Nintendo layout.
+    Letters,
+    /// Codes are positions on a pad labelled the Nintendo way: east A, south B,
+    /// north X, west Y.
+    Nintendo,
+}
+
+const VENDOR_NINTENDO: u16 = 0x057e;
+const VENDOR_VALVE: u16 = 0x28de;
+
+impl FaceLayout {
+    fn detect(device: &Device, path: &Path) -> Self {
+        Self::classify(
+            device.name().unwrap_or_default(),
+            device.input_id().vendor(),
+            uses_xpad_driver(path),
+        )
+    }
+
+    fn classify(name: &str, vendor: u16, xpad: bool) -> Self {
+        let name = name.to_ascii_lowercase();
+        if xpad || vendor == VENDOR_VALVE || name.contains("x-box") || name.contains("xbox") {
+            Self::Letters
+        } else if vendor == VENDOR_NINTENDO {
+            Self::Nintendo
+        } else {
+            Self::Positional
+        }
+    }
+}
+
 fn uses_xpad_driver(path: &Path) -> bool {
     path.file_name()
         .map(|name| {
@@ -176,7 +215,7 @@ fn uses_xpad_driver(path: &Path) -> bool {
 
 #[derive(Default)]
 struct GamepadInput {
-    xbox_letter_codes: bool,
+    face_layout: FaceLayout,
     stick_x: i16,
     stick_y: i16,
     x_range: Option<AbsInfo>,
@@ -198,10 +237,14 @@ impl GamepadInput {
 
     fn set_key(&mut self, key: KeyCode, pressed: bool) {
         let bit = match key {
+            KeyCode::BTN_SOUTH if self.face_layout == FaceLayout::Nintendo => BTN_B,
+            KeyCode::BTN_EAST if self.face_layout == FaceLayout::Nintendo => BTN_A,
+            KeyCode::BTN_NORTH if self.face_layout == FaceLayout::Nintendo => BTN_X,
+            KeyCode::BTN_WEST if self.face_layout == FaceLayout::Nintendo => BTN_Y,
             KeyCode::BTN_SOUTH => BTN_A,
             KeyCode::BTN_EAST => BTN_B,
-            KeyCode::BTN_NORTH if self.xbox_letter_codes => BTN_X,
-            KeyCode::BTN_WEST if self.xbox_letter_codes => BTN_Y,
+            KeyCode::BTN_NORTH if self.face_layout == FaceLayout::Letters => BTN_X,
+            KeyCode::BTN_WEST if self.face_layout == FaceLayout::Letters => BTN_Y,
             KeyCode::BTN_WEST => BTN_X,
             KeyCode::BTN_NORTH => BTN_Y,
             KeyCode::BTN_TL => BTN_LEFT_SHOULDER,
@@ -259,16 +302,41 @@ fn normalize(value: i32, info: Option<&AbsInfo>) -> i16 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn face_buttons_follow_the_device_mapping() {
-        let mut input = GamepadInput::default();
-        input.set_key(KeyCode::BTN_NORTH, true);
-        assert_eq!(input.sample().buttons, BTN_Y);
-        input.set_key(KeyCode::BTN_NORTH, false);
+    fn press(layout: FaceLayout, key: KeyCode) -> u16 {
+        let mut input = GamepadInput { face_layout: layout, ..GamepadInput::default() };
+        input.set_key(key, true);
+        input.sample().buttons
+    }
 
-        input.xbox_letter_codes = true;
-        input.set_key(KeyCode::BTN_NORTH, true);
-        assert_eq!(input.sample().buttons, BTN_X);
+    #[test]
+    fn face_buttons_follow_the_device_layout() {
+        use FaceLayout::*;
+        // Positions with Xbox labels.
+        assert_eq!(press(Positional, KeyCode::BTN_SOUTH), BTN_A);
+        assert_eq!(press(Positional, KeyCode::BTN_EAST), BTN_B);
+        assert_eq!(press(Positional, KeyCode::BTN_WEST), BTN_X);
+        assert_eq!(press(Positional, KeyCode::BTN_NORTH), BTN_Y);
+        // Logical Xbox codes.
+        assert_eq!(press(Letters, KeyCode::BTN_SOUTH), BTN_A);
+        assert_eq!(press(Letters, KeyCode::BTN_EAST), BTN_B);
+        assert_eq!(press(Letters, KeyCode::BTN_NORTH), BTN_X);
+        assert_eq!(press(Letters, KeyCode::BTN_WEST), BTN_Y);
+        // Nintendo labels on positions.
+        assert_eq!(press(Nintendo, KeyCode::BTN_EAST), BTN_A);
+        assert_eq!(press(Nintendo, KeyCode::BTN_SOUTH), BTN_B);
+        assert_eq!(press(Nintendo, KeyCode::BTN_NORTH), BTN_X);
+        assert_eq!(press(Nintendo, KeyCode::BTN_WEST), BTN_Y);
+    }
+
+    #[test]
+    fn classifies_known_devices() {
+        use FaceLayout::*;
+        // Steam Input's virtual pad.
+        assert_eq!(FaceLayout::classify("Microsoft X-Box 360 pad 0", 0x28de, false), Letters);
+        assert_eq!(FaceLayout::classify("Xbox Wireless Controller", 0x045e, true), Letters);
+        assert_eq!(FaceLayout::classify("Nintendo Switch Pro Controller", 0x057e, false), Nintendo);
+        assert_eq!(FaceLayout::classify("AYN Odin3 Gamepad", 0x2020, false), Positional);
+        assert_eq!(FaceLayout::classify("Sony DualSense", 0x054c, false), Positional);
     }
 
     #[test]
