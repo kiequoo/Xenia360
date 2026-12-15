@@ -79,20 +79,18 @@ emulator is downloaded from its official release page when you ask for it.
 This fork adds `Xenia360-arm64.AppImage` for arm64 Linux handhelds, tested on an AYN Odin 3
 running Armada OS. Get it from [this fork's releases](https://github.com/kiequoo/Xenia360/releases).
 
-It bundles the emulator from [Xenia Nexus](https://github.com/kiequoo/Xenia-Nexus)
-(AGPL-3.0; Xenia parts BSD-3-Clause), so there is nothing to download on first start. Changes from
-upstream Xenia360:
+It works like upstream, but the emulator is [Xenia Nexus](https://github.com/kiequoo/Xenia-Nexus)
+(AGPL-3.0; Xenia parts BSD-3-Clause), the arm64 build of Xenia Edge. On first start, open Settings
+and choose **Update Xenia Edge**: the dashboard downloads the latest Nexus release and checks its
+sha256. Run the same row later to update. Changes from upstream Xenia360:
 
-- The bundled emulator is pinned, and settings it doesn't have are hidden.
+- Xenia Edge is Xenia Nexus, and there is no Canary. Settings Nexus doesn't have are hidden.
 - Files and folders can be browsed with the controller.
 - XBLA packages named `.xex` are listed.
 - The dashboard isn't scaled twice on a small, dense screen.
 
-A file argument starts the emulator directly, so a Steam shortcut can run one game:
-`Xenia360-arm64.AppImage /path/to/game.xex`. HD art from TheGamesDB is disabled in this build.
-
-**Updating the emulator:** put the new release tag and the AppImage's sha256 in
-`packaging/linux-arm64/emulator.lock`.
+HD art from TheGamesDB is disabled in this build. To start one game straight from Steam, use
+the standalone Xenia Nexus AppImage with the game's path.
 
 **Updating from upstream:** `git fetch upstream && git merge upstream/main`. Don't use GitHub's
 "Sync fork" button.

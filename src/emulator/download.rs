@@ -25,7 +25,11 @@ impl Build {
     fn repository(self) -> &'static str {
         match self {
             Self::Canary => "xenia-canary/xenia-canary",
+            #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
             Self::Edge => "has207/xenia-edge",
+            // Upstream Xenia Edge has no arm64 Linux build; Xenia Nexus is it.
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            Self::Edge => "kiequoo/Xenia-Nexus",
         }
     }
 
@@ -74,7 +78,15 @@ struct GhAsset {
 }
 
 /// Platform-specific asset suffix + the file the install produces.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn platform_asset(build: Build) -> (&'static str, &'static str) {
+    match build {
+        // Xenia Nexus publishes `XeniaNexus-arm64.AppImage`; there is no arm64 Canary.
+        Build::Canary => ("", ""),
+        Build::Edge => ("-arm64.AppImage", "xenia_edge_linux.AppImage"),
+    }
+}
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 fn platform_asset(build: Build) -> (&'static str, &'static str) {
     match build {
         Build::Canary => ("_linux.AppImage", "xenia_canary_linux.AppImage"),
@@ -325,6 +337,22 @@ mod tests {
         assert_eq!(file, "xenia_canary.exe");
         #[cfg(target_os = "linux")]
         assert_eq!(file, "xenia_canary_linux.AppImage");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn arm64_edge_is_the_nexus_release() {
+        let rel: GhRelease = serde_json::from_str(r#"{
+            "tag_name": "nexus-v0.1.0",
+            "assets": [{"name": "XeniaNexus-arm64.AppImage",
+                        "browser_download_url": "https://example.invalid/XeniaNexus-arm64.AppImage",
+                        "size": 21531144}]
+        }"#).unwrap();
+        let (suffix, file) = platform_asset(Build::Edge);
+        assert!(rel.assets.iter().any(|a| a.name.ends_with(suffix)));
+        assert!(crate::emulator::detect::is_edge(Path::new(file)));
+        assert_eq!(Build::Edge.repository(), "kiequoo/Xenia-Nexus");
+        assert_eq!(platform_asset(Build::Canary).0, "");
     }
 
     #[test]

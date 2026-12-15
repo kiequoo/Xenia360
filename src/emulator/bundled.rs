@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 
-use super::config::{SettingId, TWEAKS, adapt_for_edge};
 use super::download::Build;
 use crate::config::{AppSettings, InstalledBuild};
 
@@ -28,70 +27,9 @@ pub fn pin(settings: &mut AppSettings, emulator: PathBuf) {
     settings.active_build = Build::Edge;
 }
 
-/// Options the dashboard offers that the bundled emulator doesn't define.
-/// Passing one stops it with "Invalid launch options".
-const MISSING: [&str; 3] = ["vsync", "fps_overlay", "mute"];
-
-pub fn has_setting(id: SettingId) -> bool {
-    match id {
-        SettingId::Vsync | SettingId::FpsOverlay => false,
-        SettingId::Tweak(i) => !MISSING.contains(&TWEAKS[i].key),
-        _ => true,
-    }
-}
-
-/// The bundled emulator's version of [`adapt_for_edge`]. Its
-/// `readback_resolve` takes `uma`, `fast`, `all` or `none`, not a boolean.
-pub fn adapt(flags: Vec<String>) -> Vec<String> {
-    flags
-        .into_iter()
-        .filter(|flag| {
-            let key = flag.trim_start_matches("--").split('=').next().unwrap_or_default();
-            !MISSING.contains(&key)
-        })
-        .flat_map(|flag| match flag.as_str() {
-            "--readback_resolve=full" => vec!["--readback_resolve=all".to_string()],
-            "--readback_resolve=fast" | "--readback_resolve=none" => vec![flag],
-            _ => adapt_for_edge(vec![flag]),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn adapt_matches_the_bundled_emulator() {
-        let flags = [
-            "--vsync=false",
-            "--fps_overlay=true",
-            "--mute=true",
-            "--readback_resolve=none",
-            "--readback_resolve=fast",
-            "--readback_resolve=full",
-            "--render_target_path_vulkan=fsi",
-            "--fullscreen",
-        ];
-        assert_eq!(
-            adapt(flags.map(String::from).to_vec()),
-            [
-                "--readback_resolve=none",
-                "--readback_resolve=fast",
-                "--readback_resolve=all",
-                "--render_target_path=accuracy",
-                "--fullscreen",
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_settings_are_not_offered() {
-        let offered: Vec<_> = crate::emulator::config::setting_order().into_iter().filter(|&id| has_setting(id)).collect();
-        assert!(!offered.contains(&SettingId::Vsync));
-        assert!(!offered.contains(&SettingId::FpsOverlay));
-        assert_eq!(crate::emulator::config::setting_order().len() - offered.len(), MISSING.len());
-    }
 
     #[test]
     fn pin_replaces_saved_builds() {

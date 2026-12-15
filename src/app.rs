@@ -162,10 +162,18 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     }
     let bundled = emulator::bundled::path();
     ui.set_bundled_emulator(bundled.is_some());
+    ui.set_edge_only(emulator::nexus::edge_only());
+    if emulator::nexus::ACTIVE && bundled.is_none() {
+        // Xenia Nexus is the only emulator here, and downloads land in the Edge slot.
+        settings.active_build = Build::Edge;
+        settings.xenia_path = None;
+    }
     let detect: &[Build] = if let Some(path) = bundled {
         emulator::bundled::pin(&mut settings, path);
         let _ = settings.save(&cache);
         &[]
+    } else if emulator::nexus::ACTIVE {
+        &[Build::Edge]
     } else {
         &[Build::Canary, Build::Edge]
     };
@@ -327,6 +335,20 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
     let library_dirs_empty = state.lock().unwrap().settings.library_dirs.is_empty();
     if !library_dirs_empty {
         scan_dirs_async(&ui, Arc::clone(&state));
+    }
+
+    // Xenia Nexus isn't bundled: fetch it on the first start. Later updates
+    // stay manual (Settings > Update Xenia Edge).
+    if emulator::nexus::ACTIVE && !emulator::bundled::is_active() {
+        let missing = {
+            let st = state.lock().unwrap();
+            !st.settings.build_path(Build::Edge).is_some_and(emulator::detect::is_launchable)
+        };
+        if missing {
+            action_download_xenia(&state, &ui.as_weak(), Build::Edge);
+        } else {
+            check_edge_update(&state, &ui.as_weak());
+        }
     }
 
     // Header clock (NXE shows the time top-right).
@@ -569,6 +591,7 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
     if ui.get_guide_open() {
         let rows = match ui.get_guide_tab().clamp(0, 2) {
             1 if ui.get_bundled_emulator() => 1,
+            1 if ui.get_edge_only() => 2,
             tab => GUIDE_ROWS[tab as usize],
         };
         let tab = |delta: i32| {
@@ -795,6 +818,8 @@ fn activate_guide(ui: &AppWindow, state: &Shared, action: i32) {
         }
         // Emulator: the Guide stays open so the row's value updates in place.
         (1, 0) if ui.get_bundled_emulator() => go(4),
+        (1, 0) if ui.get_edge_only() => action_download_xenia(state, &weak, Build::Edge),
+        (1, 1) if ui.get_edge_only() => go(4),
         (1, 0) => switch_xenia_build(ui, state),
         (1, 1) => action_download_xenia(state, &weak, Build::Canary),
         (1, 2) => action_download_xenia(state, &weak, Build::Edge),
@@ -1289,6 +1314,7 @@ fn settings_move(ui: &AppWindow, delta: i32) {
     let order: Vec<i32> = SETTINGS_ORDER
         .into_iter()
         .filter(|row| !(ui.get_bundled_emulator() && matches!(row, 11..=13)))
+        .filter(|row| !(ui.get_edge_only() && matches!(row, 11..=12)))
         .collect();
     let index = order.iter().position(|&row| row == ui.get_settings_focus()).unwrap_or(0);
     let next = (index as i32 + delta).rem_euclid(order.len() as i32);
@@ -1942,7 +1968,7 @@ fn content_root_for(settings: &AppSettings, build: Build) -> Result<PathBuf, Str
 /// The emulator a game starts with: its own choice (game page › Game
 /// settings › Emulator), else Settings › Switch emulator.
 fn game_build(settings: &AppSettings, row: &GameRow) -> Build {
-    if emulator::bundled::is_active() {
+    if emulator::nexus::edge_only() {
         return Build::Edge;
     }
     emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator().unwrap_or(settings.active_build)
@@ -3410,7 +3436,7 @@ fn cycle_override(ui: &AppWindow, state: &Shared, row: i32) {
         // view holds indices into rows; the DB key is the row's own id.
         st.rows[st.view[idx]].id
     };
-    if row == 0 && emulator::bundled::is_active() {
+    if row == 0 && emulator::nexus::edge_only() {
         return;
     }
     if row == 0 {
@@ -4039,11 +4065,17 @@ fn game_entry_from_row(
     let ovr = emulator::config::GameOverrides::from_json(row.overrides.as_deref());
     // Game page "Game settings" tab: every setting, grouped by category, in
     // the order cycle_override uses (emulator::config::setting_order).
-    let game = ovr.emulator().filter(|_| !crate::emulator::bundled::is_active()).unwrap_or(build);
+    let game = ovr.emulator().filter(|_| !crate::emulator::nexus::edge_only()).unwrap_or(build);
     let mut emulator = emulator_row(&ovr, build, installed[(game == Build::Edge) as usize]);
-    if crate::emulator::bundled::is_active() {
-        emulator.state = "Bundled".into();
-        emulator.detail = "This game starts with the Xenia that came with the dashboard.".into();
+    if crate::emulator::nexus::edge_only() {
+        let bundled = crate::emulator::bundled::is_active();
+        emulator.state = if bundled { "Bundled" } else { "Xenia Nexus" }.into();
+        emulator.detail = if bundled {
+            "This game starts with the Xenia that came with the dashboard."
+        } else {
+            "Xenia Nexus is the emulator on this device."
+        }
+        .into();
         emulator.enabled = false;
     }
     let mut settings_rows = vec![emulator];
@@ -4467,7 +4499,7 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
 
     // The game's own emulator choice, else the global one.
     let chosen = emulator::config::GameOverrides::from_json(row.overrides.as_deref()).emulator()
-        .filter(|_| !emulator::bundled::is_active());
+        .filter(|_| !emulator::nexus::edge_only());
     let build = chosen.unwrap_or(settings.active_build);
     let xenia = settings.build_path(build).map(Path::to_path_buf);
     let xenia = match xenia {
@@ -4503,6 +4535,9 @@ fn launch_game(ui: &AppWindow, state: &Shared, view_index: i32) {
     // `xenia.exe <game-path> [options]` — game path positional (maps to the
     // `target` cvar), options are cxxopts `--name=value`.
     let mut cmd = Command::new(&xenia);
+    // A downloaded emulator can itself be an AppImage, whose AppRun trusts an
+    // inherited APPDIR. Ours would point it into the dashboard's mount.
+    cmd.env_remove("APPDIR");
     cmd.arg(&game_path);
     let managed_portable = settings.install(build).portable_root.as_deref();
     if managed_portable.is_some() || settings.use_offline_profile {
@@ -4902,6 +4937,54 @@ fn browser_back(ui: &AppWindow, state: &Shared) {
     }
 }
 
+/// A newer tag for `build` than the installed one, if the startup check found one.
+fn pending_update(build: Build, installed: &str) -> Option<String> {
+    if build != Build::Edge {
+        return None;
+    }
+    EDGE_UPDATE.lock().unwrap().clone().filter(|tag| tag != installed)
+}
+
+/// The newest Xenia Nexus tag, when it differs from the installed one.
+static EDGE_UPDATE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ask GitHub once at startup whether a newer Xenia Nexus exists. It only
+/// announces the update (Settings row, Guide row, a toast); installing stays a
+/// press of Update Xenia Edge.
+fn check_edge_update(state: &Shared, weak: &Weak<AppWindow>) {
+    let (installed, rt) = {
+        let st = state.lock().unwrap();
+        (st.settings.install(Build::Edge).version.clone(), st.rt.clone())
+    };
+    let Some(installed) = installed else { return };
+    let weak = weak.clone();
+    let state = Arc::clone(state);
+    rt.spawn_blocking(move || {
+        let latest = emulator::download::download_client()
+            .and_then(|client| emulator::download::latest_release(&client, Build::Edge));
+        let Ok(release) = latest else { return };
+        if release.tag == installed {
+            return;
+        }
+        *EDGE_UPDATE.lock().unwrap() = Some(release.tag.clone());
+        let message = format!("Xenia Nexus {} is available. Update it from Settings.", release.tag);
+        let _ = weak.clone().upgrade_in_event_loop(move |ui| {
+            sync_build_settings(&ui, &state.lock().unwrap().settings);
+            toast_after_boot(ui.as_weak(), message);
+        });
+    });
+}
+
+/// A toast set during the boot animation would expire before it shows.
+fn toast_after_boot(weak: Weak<AppWindow>, message: String) {
+    let Some(ui) = weak.upgrade() else { return };
+    if ui.get_boot_active() {
+        slint::Timer::single_shot(std::time::Duration::from_secs(1), move || toast_after_boot(weak, message));
+    } else {
+        ui.set_status_message(message.into());
+    }
+}
+
 fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
     let active = settings.active_build;
     let path = settings.build_path(active).filter(|p| emulator::detect::is_launchable(p));
@@ -4912,7 +4995,10 @@ fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
             return "Install".to_string();
         }
         match &settings.install(build).version {
-            Some(tag) => format!("{tag} · Check for update"),
+            Some(tag) => match pending_update(build, tag) {
+                Some(new) => format!("{tag} · Update available ({new})"),
+                None => format!("{tag} · Check for update"),
+            },
             None => "Check for update".to_string(),
         }
     };
@@ -4922,7 +5008,11 @@ fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
         if !settings.build_path(build).is_some_and(emulator::detect::is_launchable) {
             return "Install".to_string();
         }
-        settings.install(build).version.clone().unwrap_or_else(|| "Update".to_string())
+        let version = settings.install(build).version.clone();
+        if version.as_deref().and_then(|tag| pending_update(build, tag)).is_some() {
+            return "Update available".to_string();
+        }
+        version.unwrap_or_else(|| "Update".to_string())
     };
     ui.set_canary_short(short(Build::Canary).into());
     ui.set_edge_short(short(Build::Edge).into());
@@ -4949,7 +5039,7 @@ fn toggle_offline_profile(ui: &AppWindow, state: &Shared) {
 }
 
 fn switch_xenia_build(ui: &AppWindow, state: &Shared) {
-    if emulator::bundled::is_active() {
+    if emulator::nexus::edge_only() {
         return;
     }
     let mut st = state.lock().unwrap();
@@ -4963,7 +5053,7 @@ fn switch_xenia_build(ui: &AppWindow, state: &Shared) {
 }
 
 fn action_download_xenia(state: &Shared, weak: &Weak<AppWindow>, build: Build) {
-    if emulator::bundled::is_active() {
+    if emulator::bundled::is_active() || (emulator::nexus::ACTIVE && build == Build::Canary) {
         return;
     }
     let (saved, portable_root, rt) = {
@@ -5013,6 +5103,9 @@ fn action_download_xenia(state: &Shared, weak: &Weak<AppWindow>, build: Build) {
             st.xenia_downloading = false;
             let message = match outcome {
                 Ok(Some((tag, path))) => {
+                    if build == Build::Edge {
+                        *EDGE_UPDATE.lock().unwrap() = None;
+                    }
                     st.settings.set_build(build, path, InstalledBuild {
                         version: Some(tag.clone()),
                         portable_root,
@@ -5072,7 +5165,7 @@ fn action_choose_xenia(state: &Shared, weak: &Weak<AppWindow>) {
                 }
                 {
                     let mut st = state2.lock().unwrap();
-                    let build = if emulator::detect::is_edge(&file) { Build::Edge } else if looks_like_xenia {
+                    let build = if emulator::nexus::ACTIVE || emulator::detect::is_edge(&file) { Build::Edge } else if looks_like_xenia {
                         Build::Canary
                     } else {
                         st.settings.active_build
