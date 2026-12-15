@@ -11,9 +11,10 @@
   isn't carried (gamescope) Xenia is sent SIGTERM after 6 s and SIGKILL after 6 s
   more (`taskkill` on Windows). `XENIA360_NO_CONTROLLER=1` still turns it off.
 - "Add to Steam" moved out of the last row of Game settings to a button beside
-  Play / Favorite / Artwork (`In Steam` once added), with a footer hint. It is
-  not a stop on the focus row: Back (G on a keyboard) or a click activates it, so
-  the focus indices and `DetailsLayout` are unchanged. `GameEntry` gained `steam`.
+  Play / Favorite / Artwork (`In Steam` once added). It is the fourth action
+  on the focus row (D-pad right from Artwork, then A) and has no button glyph of its
+  own (every free button already does something). Focus indices after the actions
+  start at `ACTIONS` (4), not 3. `GameEntry` gained `steam`.
 - Tests: a game that ignores the close request is ended; one that closes by itself
   is left alone. 179 pass.
 

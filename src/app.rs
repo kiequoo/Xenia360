@@ -672,12 +672,11 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
         return;
     }
 
-    // Game page: focus 0 PLAY, 1 FAVORITE, 2 ARTWORK, then the rows of the
+    // Game page: focus 0 PLAY, 1 FAVORITE, 2 ARTWORK, 3 STEAM, then the rows of the
     // open tab's grid (see DetailsLayout). Opening lands on PLAY. Left/Right
     // walk the actions; Down enters the tab's grid, where the arrows move
     // and Up from the top line returns to the actions. LB/RB switch tabs.
-    // A activates, Y favorites, X imports artwork, Start plays, Back adds the
-    // game to Steam, B closes.
+    // A activates, Y favorites, X imports artwork, Start plays, B closes.
     if ui.get_details_open() {
         let focus = ui.get_details_focus();
         match ev {
@@ -697,7 +696,6 @@ fn dispatch_controller_event(ui: &AppWindow, state: &Shared, ev: ControllerEvent
             }
             ControllerEvent::X => details_activate(ui, state, 2),
             ControllerEvent::Start => details_activate(ui, state, 0),
-            ControllerEvent::Back => steam_game(ui, state, ui.get_selected_index() as usize),
             ControllerEvent::B => ui.set_details_open(false),
             _ => {}
         }
@@ -1434,10 +1432,10 @@ fn details_nav(layout: DetailsLayout, tab: i32, focus: i32, ev: ControllerEvent)
     let (first, len, cols) = layout.tab_grid(tab);
     if !(first..first + len).contains(&focus) {
         // On the action buttons (or a stale index from another tab).
-        let action = focus.clamp(0, 2);
+        let action = focus.clamp(0, ACTIONS - 1);
         return match ev {
             ControllerEvent::Left => (action - 1).max(0),
-            ControllerEvent::Right => (action + 1).min(2),
+            ControllerEvent::Right => (action + 1).min(ACTIONS - 1),
             ControllerEvent::Down if len > 0 => first,
             _ => action,
         };
@@ -1478,7 +1476,7 @@ fn details_switch_tab(ui: &AppWindow, state: &Shared, tab: i32) {
     if tab == ACHIEVEMENTS_TAB {
         load_achievements(ui, state);
     }
-    if ui.get_details_focus() > 2 {
+    if ui.get_details_focus() >= ACTIONS {
         let (first, len, _) = details_layout(ui).tab_grid(tab);
         ui.set_details_focus(if len > 0 { first } else { 0 });
     }
@@ -1750,7 +1748,7 @@ impl DetailsLayout {
         }
     }
     fn patch0(self) -> i32 {
-        3 + self.settings
+        ACTIONS + self.settings
     }
     fn content0(self) -> i32 {
         self.patch0() + self.patches
@@ -1765,7 +1763,7 @@ impl DetailsLayout {
     /// numbers GamePage's DetailGrid uses).
     fn tab_grid(self, tab: i32) -> (i32, i32, i32) {
         match tab {
-            1 => (3, self.patch0() - 3, 3),
+            1 => (ACTIONS, self.patch0() - ACTIONS, 3),
             2 => (self.patch0(), self.patches, 3),
             3 => (self.content0(), self.content, 2),
             4 => (self.saves0(), self.saves, 2),
@@ -1775,12 +1773,17 @@ impl DetailsLayout {
     }
 }
 
+/// The game page's action buttons (Play, Favorite, Artwork, Steam): the focus
+/// indices before the open tab's rows.
+const ACTIONS: i32 = 4;
+
 /// What a game-page focus index refers to.
 #[derive(Debug, PartialEq, Eq)]
 enum DetailsRow {
     Play,
     Favorite,
     Artwork,
+    Steam,
     /// Index into emulator::config::setting_order().
     Setting(i32),
     Patch(i32),
@@ -1795,7 +1798,8 @@ impl DetailsLayout {
             0 => DetailsRow::Play,
             1 => DetailsRow::Favorite,
             2 => DetailsRow::Artwork,
-            f if (3..self.patch0()).contains(&f) => DetailsRow::Setting(f - 3),
+            3 => DetailsRow::Steam,
+            f if (ACTIONS..self.patch0()).contains(&f) => DetailsRow::Setting(f - ACTIONS),
             f if (self.patch0()..self.content0()).contains(&f) => DetailsRow::Patch(f - self.patch0()),
             f if (self.content0()..self.saves0()).contains(&f) => DetailsRow::Content(f - self.content0()),
             f if (self.saves0()..self.end()).contains(&f) => DetailsRow::Save(f - self.saves0()),
@@ -1825,6 +1829,7 @@ fn details_activate(ui: &AppWindow, state: &Shared, focus: i32) {
             let w = ui.as_weak();
             do_import_cover(ui.get_selected_index(), &w, state);
         }
+        DetailsRow::Steam => steam_game(ui, state, ui.get_selected_index() as usize),
         DetailsRow::Setting(row) => cycle_override(ui, state, row),
         DetailsRow::Patch(i) => patch_toggle(ui, state, i),
         DetailsRow::Content(i) => content_activate(ui, state, i),
@@ -1840,21 +1845,22 @@ mod details_layout_tests {
     #[test]
     fn focus_indices_map_to_each_group() {
         let layout = DetailsLayout { settings: 15, patches: 2, content: 3, saves: 1, achievements: 7 };
-        let rows: Vec<DetailsRow> = (0..=25).map(|f| layout.row(f)).collect();
+        let rows: Vec<DetailsRow> = (0..=26).map(|f| layout.row(f)).collect();
         assert_eq!(rows[0], DetailsRow::Play);
-        assert_eq!(rows[3], DetailsRow::Setting(0));
-        assert_eq!(rows[10], DetailsRow::Setting(7));
-        assert_eq!(rows[11], DetailsRow::Setting(8), "first tweak");
-        assert_eq!(rows[17], DetailsRow::Setting(14), "last tweak");
-        assert_eq!(rows[18], DetailsRow::Patch(0));
-        assert_eq!(rows[20], DetailsRow::Content(0));
-        assert_eq!(rows[22], DetailsRow::Content(2));
-        assert_eq!(rows[23], DetailsRow::Save(0));
-        assert_eq!(rows[24], DetailsRow::None);
+        assert_eq!(rows[3], DetailsRow::Steam);
+        assert_eq!(rows[4], DetailsRow::Setting(0));
+        assert_eq!(rows[11], DetailsRow::Setting(7));
+        assert_eq!(rows[12], DetailsRow::Setting(8), "first tweak");
+        assert_eq!(rows[18], DetailsRow::Setting(14), "last tweak");
+        assert_eq!(rows[19], DetailsRow::Patch(0));
+        assert_eq!(rows[21], DetailsRow::Content(0));
+        assert_eq!(rows[23], DetailsRow::Content(2));
+        assert_eq!(rows[24], DetailsRow::Save(0));
+        assert_eq!(rows[25], DetailsRow::None);
         // Empty groups collapse: content straight after the tweaks.
         let bare = DetailsLayout { settings: 15, patches: 0, content: 1, saves: 0, achievements: 0 };
-        assert_eq!(bare.row(18), DetailsRow::Content(0));
-        assert_eq!(bare.row(19), DetailsRow::None);
+        assert_eq!(bare.row(19), DetailsRow::Content(0));
+        assert_eq!(bare.row(20), DetailsRow::None);
     }
 
     #[test]
@@ -1881,34 +1887,37 @@ mod details_layout_tests {
     fn tab_grids_navigate_and_return_to_actions() {
         use ControllerEvent::*;
         let layout = DetailsLayout { settings: 15, patches: 2, content: 3, saves: 1, achievements: 7 };
-        assert_eq!(layout.tab_grid(1), (3, 15, 3));
-        assert_eq!(layout.tab_grid(2), (18, 2, 3));
-        assert_eq!(layout.tab_grid(3), (20, 3, 2));
-        assert_eq!(layout.tab_grid(4), (23, 1, 2));
-        assert_eq!(layout.tab_grid(5), (24, 7, 3));
-        assert_eq!(layout.row(25), DetailsRow::None, "achievements have no action");
-        assert_eq!(details_nav(layout, 5, 24, Down), 27);
-        assert_eq!(details_nav(layout, 5, 27, Down), 30);
-        // Actions: Left/Right walk Play/Favorite/Artwork, clamped.
+        assert_eq!(layout.tab_grid(1), (4, 15, 3));
+        assert_eq!(layout.tab_grid(2), (19, 2, 3));
+        assert_eq!(layout.tab_grid(3), (21, 3, 2));
+        assert_eq!(layout.tab_grid(4), (24, 1, 2));
+        assert_eq!(layout.tab_grid(5), (25, 7, 3));
+        assert_eq!(layout.row(26), DetailsRow::None, "achievements have no action");
+        assert_eq!(details_nav(layout, 5, 25, Down), 28);
+        assert_eq!(details_nav(layout, 5, 28, Down), 31);
+        // Actions: Left/Right walk Play/Favorite/Artwork/Steam, clamped.
         assert_eq!(details_nav(layout, 1, 0, Left), 0);
         assert_eq!(details_nav(layout, 1, 1, Right), 2);
-        assert_eq!(details_nav(layout, 1, 2, Right), 2);
+        assert_eq!(details_nav(layout, 1, 2, Right), 3, "Artwork to Steam");
+        assert_eq!(details_nav(layout, 1, 3, Right), 3, "Steam is the last action");
+        assert_eq!(details_nav(layout, 1, 3, Left), 2);
         // Down enters the tab's grid; Overview has none.
-        assert_eq!(details_nav(layout, 1, 1, Down), 3);
+        assert_eq!(details_nav(layout, 1, 1, Down), 4);
+        assert_eq!(details_nav(layout, 1, 3, Down), 4);
         assert_eq!(details_nav(layout, 0, 1, Down), 1);
         // Settings grid: 15 rows in 3 columns.
-        assert_eq!(details_nav(layout, 1, 3, Right), 4);
-        assert_eq!(details_nav(layout, 1, 5, Right), 5, "right edge");
-        assert_eq!(details_nav(layout, 1, 3, Left), 3, "left edge");
-        assert_eq!(details_nav(layout, 1, 4, Down), 7);
-        assert_eq!(details_nav(layout, 1, 7, Up), 4);
-        assert_eq!(details_nav(layout, 1, 4, Up), 0, "top line returns to PLAY");
-        assert_eq!(details_nav(layout, 1, 17, Down), 17, "last line");
+        assert_eq!(details_nav(layout, 1, 4, Right), 5);
+        assert_eq!(details_nav(layout, 1, 6, Right), 6, "right edge");
+        assert_eq!(details_nav(layout, 1, 4, Left), 4, "left edge");
+        assert_eq!(details_nav(layout, 1, 5, Down), 8);
+        assert_eq!(details_nav(layout, 1, 8, Up), 5);
+        assert_eq!(details_nav(layout, 1, 5, Up), 0, "top line returns to PLAY");
+        assert_eq!(details_nav(layout, 1, 18, Down), 18, "last line");
         // Updates & DLC: 3 rows in 2 columns; Down from col 2 lands on row 3.
-        assert_eq!(details_nav(layout, 3, 21, Down), 22);
-        assert_eq!(details_nav(layout, 3, 22, Right), 22);
+        assert_eq!(details_nav(layout, 3, 22, Down), 23);
+        assert_eq!(details_nav(layout, 3, 23, Right), 23);
         // A stale focus from another tab falls back onto the actions.
-        assert_eq!(details_nav(layout, 2, 10, Right), 2);
+        assert_eq!(details_nav(layout, 2, 10, Right), 3);
     }
 
     #[test]
@@ -4414,7 +4423,7 @@ fn apply_filter(ui: &AppWindow, state: &Shared) {
             // focus inside the open tab's grid, or on PLAY when it emptied.
             let (first, len, _) = layout.tab_grid(ui.get_details_tab());
             let focus = ui.get_details_focus();
-            if focus > 2 && focus >= first + len {
+            if focus >= ACTIONS && focus >= first + len {
                 ui.set_details_focus(if len > 0 { first + len - 1 } else { 0 });
             }
         }

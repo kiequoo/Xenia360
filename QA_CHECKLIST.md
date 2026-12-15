@@ -307,7 +307,7 @@ Row indices for focus checks: 0 Xenia exe · 1–6 global overrides ·
 ## Steam shortcuts (per game, and while Steam runs)
 
 1. Steam closed: Settings › Add to Steam adds Xenia360; a game's page › Add to Steam
-   (the button after Artwork; Back on a controller, G on a keyboard) adds that game. Start Steam: both are in the
+   (the button after Artwork: D-pad right from Artwork, then A) adds that game. Start Steam: both are in the
    library with artwork, and the game's launch options end in
    `--launch '<path>'`. Launching it from Steam starts the game with no
    dashboard, and its playtime shows in Xenia360 afterwards. The previous

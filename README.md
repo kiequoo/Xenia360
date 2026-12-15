@@ -64,7 +64,7 @@ emulator is downloaded from its official release page when you ask for it.
   sections, START view, plus dead zones and auto-repeat.
 - Native XInput on Windows; evdev with hot-plug on Linux. Keyboard and mouse work everywhere.
 - Adds itself to Steam as a non-Steam game, with artwork, for Steam Deck-style setups.
-- Adds any game to Steam as its own shortcut (the "Add to Steam" button on its game page, or Back on a controller), with its cover
+- Adds any game to Steam as its own shortcut (the "Add to Steam" button after Artwork on its game page), with its cover
   and background as artwork, so Steam's per-game settings (performance profile, controller layout,
   plugins such as Vela) apply to that game. It works while Steam is running when Steam's remote
   debugging is on (SteamOS and Armada OS have it; elsewhere Xenia360 offers to turn it on), and
