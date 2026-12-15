@@ -2,6 +2,14 @@
 
 > Newest entries first. Every agent session must append here.
 
+## 2026-12-15 — Wide capsule for a game's Steam shortcut
+
+- A game's shortcut had only a portrait (cover) and a hero (background), so
+  Steam's wide capsule came up empty. `Artwork::game` now cuts one from the
+  background (scaled to cover 920x430, centre-cropped, JPEG, deterministic so
+  removal still recognises it). No source here has a logo or a wide capsule of
+  its own, so Steam still draws the name where there is no logo.
+
 ## 2026-12-15 — Steam button on the game page; `--launch` listens for the exit combo
 
 - Found on the Odin 3: a game started from its Steam shortcut ignored the exit

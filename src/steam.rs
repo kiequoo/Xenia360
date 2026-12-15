@@ -490,6 +490,21 @@ pub fn has_artwork(account: &Path, appid: u32) -> bool {
     existing_image(&grid_dir(account), appid, "p").is_some()
 }
 
+/// Steam's wide capsule size.
+const CAPSULE: (u32, u32) = (920, 430);
+
+/// A wide capsule from a background: scaled to cover the capsule and cropped
+/// at the centre, as a JPEG. Always the same bytes for the same image, so
+/// what was written can be recognised when it is removed.
+fn wide_capsule(background: &Path) -> Option<Image> {
+    let fitted = image::open(background).ok()?.resize_to_fill(CAPSULE.0, CAPSULE.1, image::imageops::FilterType::Lanczos3);
+    let mut data = Vec::new();
+    image::DynamicImage::ImageRgb8(fitted.to_rgb8())
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90))
+        .ok()?;
+    Some(Image { data, ext: "jpg".into() })
+}
+
 fn write_new(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("xenia360-tmp");
     fs::write(&tmp, data).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
@@ -535,10 +550,13 @@ impl Artwork {
         Artwork { portrait, banner, hero, logo }
     }
 
-    /// A game's: its cover as the portrait and its background as the hero.
+    /// A game's: its cover as the portrait and its background as the hero,
+    /// and the wide capsule cut from the background (nothing else here has
+    /// one). Steam draws the game's name itself where there is no logo.
     pub fn game(cover: Option<&Path>, background: Option<&Path>) -> Artwork {
         Artwork {
             portrait: cover.and_then(Image::read),
+            banner: background.and_then(wide_capsule),
             hero: background.and_then(Image::read),
             ..Artwork::default()
         }
@@ -1033,16 +1051,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (cover, back) = (dir.path().join("cover.jpg"), dir.path().join("back.png"));
         fs::write(&cover, b"cover").unwrap();
-        fs::write(&back, b"back").unwrap();
+        image::RgbImage::new(1280, 720).save(&back).unwrap();
         let art = Artwork::game(Some(&cover), Some(&back));
+        // The wide capsule is cut from the background at Steam's size.
+        let banner = art.banner.as_ref().expect("a wide capsule");
+        assert_eq!(banner.ext, "jpg");
+        let cut = image::load_from_memory(&banner.data).unwrap();
+        assert_eq!((cut.width(), cut.height()), CAPSULE);
+        assert_eq!(art, Artwork::game(Some(&cover), Some(&back)), "the same bytes every time");
+        assert!(Artwork::game(Some(&cover), None).banner.is_none(), "no background, no capsule");
         assert!(Artwork::game(Some(&dir.path().join("c.gif")), None).portrait.is_none(), "kinds Steam can't take");
 
         let account = dir.path().join("acct");
         let id = 0x8123_4567;
         fs::create_dir_all(grid_dir(&account)).unwrap();
         fs::write(grid_dir(&account).join(format!("{id}_hero.webp")), b"mine").unwrap();
-        assert_eq!(write_art(&account, id, &art).unwrap(), 1, "the portrait only: no logo, hero is the user's");
+        assert_eq!(write_art(&account, id, &art).unwrap(), 2, "portrait and wide capsule: no logo, hero is the user's");
         assert!(!grid_dir(&account).join(format!("{id}.json")).exists());
+        assert!(grid_dir(&account).join(format!("{id}.jpg")).is_file(), "the wide capsule is <appid>.jpg");
         assert_eq!(fs::read(grid_dir(&account).join(format!("{id}p.jpg"))).unwrap(), b"cover");
         remove_art(&account, id, &art);
         assert!(!grid_dir(&account).join(format!("{id}p.jpg")).exists());
