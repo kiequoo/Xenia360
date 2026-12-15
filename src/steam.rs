@@ -467,10 +467,10 @@ pub fn our_appid(root: &Kv) -> Option<u32> {
 // The images are Xenia360's own, made by tools/steam-art.py from logo.svg.
 
 const ARTWORK: [(&str, &str, &[u8]); 4] = [
-    ("p", "jpg", include_bytes!("../../ui/assets/steam/portrait.jpg")),
-    ("", "jpg", include_bytes!("../../ui/assets/steam/banner.jpg")),
-    ("_hero", "jpg", include_bytes!("../../ui/assets/steam/hero.jpg")),
-    ("_logo", "png", include_bytes!("../../ui/assets/steam/logo.png")),
+    ("p", "jpg", include_bytes!("../ui/assets/steam/portrait.jpg")),
+    ("", "jpg", include_bytes!("../ui/assets/steam/banner.jpg")),
+    ("_hero", "jpg", include_bytes!("../ui/assets/steam/hero.jpg")),
+    ("_logo", "png", include_bytes!("../ui/assets/steam/logo.png")),
 ];
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "tga"];
 /// SRM `defaultLogoPosition`, written the way `fs.outputJson(…, {spaces: "\t"})` does.

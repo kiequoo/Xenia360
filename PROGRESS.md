@@ -4,7 +4,7 @@
 
 ## 2026-12-15 — Steam shortcuts per game, and while Steam is running
 
-- `src/steam.rs` became `src/steam/` (`mod.rs` + `live.rs`). `Spec` describes a
+- `src/steam.rs` stays where it is (so upstream edits to it still merge) and gains the `src/steam/live.rs` submodule. `Spec` describes a
   shortcut (Xenia360 itself, or one game: `--launch '<path>'`, with Armada
   OS's `armada-game-launch %command%` prefix when that wrapper exists);
   `Artwork` is the images (Xenia360's own, or a game's cover as portrait and
