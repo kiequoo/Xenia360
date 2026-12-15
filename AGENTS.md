@@ -119,6 +119,35 @@ publish a release).
 - The workflow builds with `--locked`: commit `Cargo.lock` with dependency
   changes.
 
+## This fork only: keep changes easy to merge from upstream
+
+This fork regularly merges `upstream/main` (`git fetch upstream && git merge
+upstream/main`; never GitHub's "Sync fork"). Upstream is small, ships large
+releases, and edits `src/app.rs`, `ui/app.slint`, `Cargo.toml` and
+`PROGRESS.md` most. Write fork changes so those merges stay cheap:
+
+- **Don't move, rename or split existing files.** A moved file that also
+  grows past about half its old size stops being detected as a rename, and
+  upstream's edits to it then conflict as modify/delete. Add new code in new
+  files or submodules (`steam.rs` gained `steam/live.rs`; it did not become
+  `steam/mod.rs`).
+- **Prefer adding to rewriting.** In shared files, add a small call or branch
+  and put the logic in a new file. Don't reformat, reorder or rename
+  surrounding code, and don't run a formatter over files you didn't change.
+- **Moving code out of a shared function is a last resort.** Upstream edits
+  to the moved lines can't be carried over by Git and have to be ported by
+  hand (`game_command` and `prepare_settings` were split out of `launch_game`
+  and `run` so `--launch` could share them). If you do it, keep the move
+  mechanical, note it in `PROGRESS.md`, and say so in the PR.
+- **Keep fork-only things apart:** fork-only files (the arm64 workflow,
+  `packaging/linux-arm64`, `bundled.rs`, `nexus.rs`) stay out of branches meant
+  for upstream. Branches for upstream are cut from `upstream/main`.
+- **Dependencies:** add only what the change needs, and commit `Cargo.lock`
+  with `Cargo.toml`. These two files conflict easily, so keep dependency lines
+  where they are.
+- `PROGRESS.md` entries go at the top as the file requires, so they conflict
+  on most merges. Resolve by keeping both sides, newest first.
+
 ## Target platform & toolchain
 
 - Primary target: `x86_64-pc-windows-msvc` (Windows 10/11).
