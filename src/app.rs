@@ -346,6 +346,8 @@ pub fn run(ui: AppWindow, rt: tokio::runtime::Handle) {
         };
         if missing {
             action_download_xenia(&state, &ui.as_weak(), Build::Edge);
+        } else {
+            check_edge_update(&state, &ui.as_weak());
         }
     }
 
@@ -4935,6 +4937,54 @@ fn browser_back(ui: &AppWindow, state: &Shared) {
     }
 }
 
+/// A newer tag for `build` than the installed one, if the startup check found one.
+fn pending_update(build: Build, installed: &str) -> Option<String> {
+    if build != Build::Edge {
+        return None;
+    }
+    EDGE_UPDATE.lock().unwrap().clone().filter(|tag| tag != installed)
+}
+
+/// The newest Xenia Nexus tag, when it differs from the installed one.
+static EDGE_UPDATE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ask GitHub once at startup whether a newer Xenia Nexus exists. It only
+/// announces the update (Settings row, Guide row, a toast); installing stays a
+/// press of Update Xenia Edge.
+fn check_edge_update(state: &Shared, weak: &Weak<AppWindow>) {
+    let (installed, rt) = {
+        let st = state.lock().unwrap();
+        (st.settings.install(Build::Edge).version.clone(), st.rt.clone())
+    };
+    let Some(installed) = installed else { return };
+    let weak = weak.clone();
+    let state = Arc::clone(state);
+    rt.spawn_blocking(move || {
+        let latest = emulator::download::download_client()
+            .and_then(|client| emulator::download::latest_release(&client, Build::Edge));
+        let Ok(release) = latest else { return };
+        if release.tag == installed {
+            return;
+        }
+        *EDGE_UPDATE.lock().unwrap() = Some(release.tag.clone());
+        let message = format!("Xenia Nexus {} is available. Update it from Settings.", release.tag);
+        let _ = weak.clone().upgrade_in_event_loop(move |ui| {
+            sync_build_settings(&ui, &state.lock().unwrap().settings);
+            toast_after_boot(ui.as_weak(), message);
+        });
+    });
+}
+
+/// A toast set during the boot animation would expire before it shows.
+fn toast_after_boot(weak: Weak<AppWindow>, message: String) {
+    let Some(ui) = weak.upgrade() else { return };
+    if ui.get_boot_active() {
+        slint::Timer::single_shot(std::time::Duration::from_secs(1), move || toast_after_boot(weak, message));
+    } else {
+        ui.set_status_message(message.into());
+    }
+}
+
 fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
     let active = settings.active_build;
     let path = settings.build_path(active).filter(|p| emulator::detect::is_launchable(p));
@@ -4945,7 +4995,10 @@ fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
             return "Install".to_string();
         }
         match &settings.install(build).version {
-            Some(tag) => format!("{tag} · Check for update"),
+            Some(tag) => match pending_update(build, tag) {
+                Some(new) => format!("{tag} · Update available ({new})"),
+                None => format!("{tag} · Check for update"),
+            },
             None => "Check for update".to_string(),
         }
     };
@@ -4955,7 +5008,11 @@ fn sync_build_settings(ui: &AppWindow, settings: &AppSettings) {
         if !settings.build_path(build).is_some_and(emulator::detect::is_launchable) {
             return "Install".to_string();
         }
-        settings.install(build).version.clone().unwrap_or_else(|| "Update".to_string())
+        let version = settings.install(build).version.clone();
+        if version.as_deref().and_then(|tag| pending_update(build, tag)).is_some() {
+            return "Update available".to_string();
+        }
+        version.unwrap_or_else(|| "Update".to_string())
     };
     ui.set_canary_short(short(Build::Canary).into());
     ui.set_edge_short(short(Build::Edge).into());
@@ -5046,6 +5103,9 @@ fn action_download_xenia(state: &Shared, weak: &Weak<AppWindow>, build: Build) {
             st.xenia_downloading = false;
             let message = match outcome {
                 Ok(Some((tag, path))) => {
+                    if build == Build::Edge {
+                        *EDGE_UPDATE.lock().unwrap() = None;
+                    }
                     st.settings.set_build(build, path, InstalledBuild {
                         version: Some(tag.clone()),
                         portable_root,
