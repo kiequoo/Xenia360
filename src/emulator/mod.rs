@@ -24,6 +24,7 @@ pub mod saves;
 pub mod detect;
 pub mod download;
 pub mod bundled;
+pub mod nexus;
 pub mod profile;
 
 #[cfg(target_os = "linux")]

@@ -1388,6 +1388,8 @@ export component AppWindow inherits Window {
     in-out property <string> xenia-build: "Xenia Canary";
     // A packaged emulator is pinned: no switching, downloading or browsing.
     in property <bool> bundled-emulator: false;
+    // Xenia Edge is the only emulator (Xenia Nexus on arm64): no Canary, nothing to switch.
+    in property <bool> edge-only: false;
     in-out property <string> canary-update: "Install";
     in-out property <string> edge-update: "Install";
     // Short forms for the narrow Guide blade (installed version or "Install").
@@ -1562,6 +1564,11 @@ export component AppWindow inherits Window {
     private property <bool> show-art: root.bg-has && root.section-index != 4;
 
     private property <[GuideItem]> emulator-guide-items: root.bundled-emulator ? [
+            { label: "Emulator settings", value: "", icon: Icons.gear },
+        ] : root.edge-only ? [
+            { label: "Update Xenia Edge",
+              value: root.updating-build == "Xenia Edge" ? root.xenia-download-status : root.edge-short,
+              icon: Icons.download },
             { label: "Emulator settings", value: "", icon: Icons.gear },
         ] : [
             { label: "Switch emulator", value: root.xenia-build, icon: Icons.swap },
@@ -2248,7 +2255,7 @@ export component AppWindow inherits Window {
                                 let top = [emulator-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     add-folder-setting.y, rescan-setting.y, sort-setting.y, exit-setting.y,
-                                    emulator-choice.y + build-setting.y, emulator-choice.y + canary-update-setting.y,
+                                    emulator-choice.y + canary-rows.y + build-setting.y, emulator-choice.y + canary-rows.y + canary-update-setting.y,
                                     emulator-choice.y + edge-update-setting.y, profile-setting.y,
                                     xenia-settings-setting.y, xenia-settings-setting.y, xenia-settings-setting.y,
                                     player-profile-setting.y, theme-setting.y, steam-setting.y,
@@ -2442,23 +2449,28 @@ export component AppWindow inherits Window {
                                     height: 14px * root.modal-scale;
                                     background: transparent;
                                 }
-                                build-setting := OverrideRow {
-                                    scale: root.modal-scale;
-                                    label: "Switch emulator";
-                                    value: root.xenia-build;
-                                    focused: root.settings-focus == 11;
-                                    row-index: 11;
-                                    click-activates: true;
-                                    activated => { root.extra-setting-activated(self.row-index); }
-                                }
-                                canary-update-setting := OverrideRow {
-                                    scale: root.modal-scale;
-                                    label: "Update Xenia Canary";
-                                    value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-update;
-                                    focused: root.settings-focus == 12;
-                                    row-index: 12;
-                                    click-activates: true;
-                                    activated => { root.extra-setting-activated(self.row-index); }
+                                canary-rows := VerticalLayout {
+                                    visible: !root.edge-only;
+                                    height: root.edge-only ? 0px : self.preferred-height;
+                                    spacing: 12px * root.modal-scale;
+                                    build-setting := OverrideRow {
+                                        scale: root.modal-scale;
+                                        label: "Switch emulator";
+                                        value: root.xenia-build;
+                                        focused: root.settings-focus == 11;
+                                        row-index: 11;
+                                        click-activates: true;
+                                        activated => { root.extra-setting-activated(self.row-index); }
+                                    }
+                                    canary-update-setting := OverrideRow {
+                                        scale: root.modal-scale;
+                                        label: "Update Xenia Canary";
+                                        value: root.updating-build == "Xenia Canary" ? root.xenia-download-status : root.canary-update;
+                                        focused: root.settings-focus == 12;
+                                        row-index: 12;
+                                        click-activates: true;
+                                        activated => { root.extra-setting-activated(self.row-index); }
+                                    }
                                 }
                                 edge-update-setting := OverrideRow {
                                     scale: root.modal-scale;
