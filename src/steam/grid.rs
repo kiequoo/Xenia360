@@ -1,17 +1,14 @@
-//! SteamGridDB: the wide capsule (the game's art with its name on it) for a
-//! game's Steam shortcut. Each user brings their own free API key
+//! SteamGridDB: the artwork of a game's Steam shortcut (portrait, wide
+//! capsule with the game's name, hero and logo). Each user brings their own free API key
 //! (steamgriddb.com › Preferences › API); nothing is embedded. Without a key,
-//! or when the site has nothing for a game, the caller keeps the background
-//! crop.
+//! or when the site has nothing for a kind, the caller keeps the local art.
 
-use super::Image;
+use super::{Artwork, Image};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const API: &str = "https://www.steamgriddb.com/api/v2";
-/// The two wide capsule sizes Steam uses.
-const DIMENSIONS: &str = "920x430,460x215";
 const KEY_ENV: &str = "STEAMGRIDDB_API_KEY";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -76,44 +73,68 @@ fn extension(url: &str) -> &'static str {
     }
 }
 
-/// A wide capsule for `title`. `Ok(None)` means the site has none.
-pub fn wide_capsule(key: &str, title: &str) -> Result<Option<Image>, String> {
+/// What SteamGridDB has for `title`: only the kinds it found are `Some`.
+/// An unknown game gives an empty `Artwork`; a refused key is an error.
+pub fn artwork(key: &str, title: &str) -> Result<Artwork, String> {
     let client = reqwest::blocking::Client::builder().timeout(TIMEOUT).build().map_err(|e| e.to_string())?;
     let mut term = reqwest::Url::parse(API).map_err(|e| e.to_string())?;
     term.path_segments_mut().map_err(|_| "bad url")?.extend(["search", "autocomplete", title]);
-    let Some(id) = search_id(&get(&client, key, term.as_str())?) else { return Ok(None) };
-    let grids = get(&client, key, &format!("{API}/grids/game/{id}?dimensions={DIMENSIONS}&types=static&nsfw=false&humor=false"))?;
-    let Some(url) = first_url(&grids) else { return Ok(None) };
-    let bytes = client.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).map_err(|e| e.to_string())?;
-    Ok(Some(Image { data: bytes.to_vec(), ext: extension(url).into() }))
-}
-
-// A capsule from the site isn't something Xenia360 can rebuild when the
-// shortcut is removed, so the bytes written are kept to recognise them.
-
-fn remembered_path(game: &str) -> PathBuf {
-    crate::config::app_data_dir().join("steam-capsules").join(format!("{:08x}", super::crc32(game.as_bytes())))
-}
-
-pub fn remember(game: &str, image: &Image) {
-    let path = remembered_path(game);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path.with_extension(&image.ext), &image.data);
-}
-
-pub fn recall(game: &str) -> Option<Image> {
-    let path = remembered_path(game);
-    ["jpg", "png", "webp"].into_iter().find_map(|ext| {
-        std::fs::read(path.with_extension(ext)).ok().map(|data| Image { data, ext: ext.into() })
+    let Some(id) = search_id(&get(&client, key, term.as_str())?) else { return Ok(Artwork::default()) };
+    // One kind failing (or missing) leaves just that kind to the caller.
+    let one = |kind: &str, query: &str| -> Option<Image> {
+        let body = get(&client, key, &format!("{API}/{kind}/game/{id}?{query}&nsfw=false&humor=false")).ok()?;
+        let url = first_url(&body)?;
+        let bytes = client.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).ok()?;
+        Some(Image { data: bytes.to_vec(), ext: extension(url).into() })
+    };
+    Ok(Artwork {
+        portrait: one("grids", "dimensions=600x900,342x482&types=static"),
+        banner: one("grids", "dimensions=920x430,460x215&types=static"),
+        hero: one("heroes", "dimensions=1920x620,3840x1240&types=static"),
+        logo: one("logos", "types=static"),
     })
 }
 
+// What SteamGridDB gave isn't something Xenia360 can rebuild when the
+// shortcut is removed, so the bytes written are kept to recognise them.
+
+fn remembered_path(game: &str, kind: &str) -> PathBuf {
+    crate::config::app_data_dir().join("steam-art").join(format!("{:08x}-{kind}", super::crc32(game.as_bytes())))
+}
+
+fn kinds(art: &mut Artwork) -> [(&'static str, &mut Option<Image>); 4] {
+    [("portrait", &mut art.portrait), ("banner", &mut art.banner), ("hero", &mut art.hero), ("logo", &mut art.logo)]
+}
+
+pub fn remember(game: &str, art: &Artwork) {
+    let mut art = art.clone();
+    for (kind, image) in kinds(&mut art) {
+        let Some(image) = image else { continue };
+        let path = remembered_path(game, kind);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path.with_extension(&image.ext), &image.data);
+    }
+}
+
+pub fn recall(game: &str) -> Artwork {
+    let mut art = Artwork::default();
+    for (kind, slot) in kinds(&mut art) {
+        let path = remembered_path(game, kind);
+        *slot = ["jpg", "png", "webp"]
+            .into_iter()
+            .find_map(|ext| std::fs::read(path.with_extension(ext)).ok().map(|data| Image { data, ext: ext.into() }));
+    }
+    art
+}
+
 pub fn forget(game: &str) {
-    let path: &Path = &remembered_path(game);
-    for ext in ["jpg", "png", "webp"] {
-        let _ = std::fs::remove_file(path.with_extension(ext));
+    for kind in ["portrait", "banner", "hero", "logo"] {
+        let path = remembered_path(game, kind);
+        for ext in ["jpg", "png", "webp"] {
+            let _ = std::fs::remove_file(path.with_extension(ext));
+        }
     }
 }
 

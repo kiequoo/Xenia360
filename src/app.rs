@@ -3072,21 +3072,19 @@ fn steam_game_edit(ui: &AppWindow, state: &Shared, row: GameRow, add: bool) {
             let mut art = Artwork::game(row.cover_path.as_deref().map(Path::new), row.background_path.as_deref().map(Path::new));
             let mut registry = Registry::load();
             if add {
-                // A wide capsule with the game's name, when SteamGridDB has one.
+                // SteamGridDB's artwork where it has some; the library's elsewhere.
                 if let Some(key) = &sgdb_key
-                    && let Ok(Some(capsule)) = steam::grid::wide_capsule(key, &title)
+                    && let Ok(found) = steam::grid::artwork(key, &title)
                 {
-                    steam::grid::remember(&row.path, &capsule);
-                    art.banner = Some(capsule);
+                    steam::grid::remember(&row.path, &found);
+                    art.overlay(found);
                 }
                 let added = steam::add(&spec, &art, None)?;
                 registry.insert(&row.path, added.appid, &spec.launch_options);
                 registry.save()?;
                 Ok(added_message(&title, &added))
             } else {
-                if let Some(capsule) = steam::grid::recall(&row.path) {
-                    art.banner = Some(capsule);
-                }
+                art.overlay(steam::grid::recall(&row.path));
                 steam::remove_spec(&spec, &art, registry.appid(&row.path))?;
                 steam::grid::forget(&row.path);
                 registry.remove(&row.path);
@@ -3871,7 +3869,7 @@ fn open_steamgriddb_key(ui: &AppWindow, state: &Shared) {
     };
     ui.set_value_title("SteamGridDB API key".into());
     ui.set_value_text(current.into());
-    ui.set_value_message("Free at steamgriddb.com › Preferences › API · gives Steam shortcuts a wide capsule with the game's name".into());
+    ui.set_value_message("Free at steamgriddb.com › Preferences › API · used for a game's Steam artwork, including a wide capsule with its name".into());
     ui.set_value_open(true);
 }
 

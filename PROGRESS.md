@@ -16,14 +16,14 @@
   `clearlogo`/`banner` types but needs the key this build leaves out. Steam draws the
   name itself where there is no logo.
 - **SteamGridDB** (`src/steam/grid.rs`): with the user's own free API key, a
-  game's wide capsule comes from steamgriddb.com (search by title, then the
-  first static 920x430 / 460x215 grid), so it carries the game's name. The key is
-  Settings › SteamGridDB key (on-screen keyboard), else `STEAMGRIDDB_API_KEY`,
-  else `~/.config/xenia360/steamgriddb-key`; none is embedded. With no key, or
-  nothing for the game, the capsule is the background crop. The bytes written are
-  kept in `steam-capsules/` so removal still recognises them. The endpoints are
-  from SteamGridDB's public API as documented by its client libraries; not yet
-  run against the live site (no key here).
+  game's Steam artwork comes from steamgriddb.com: search by title, then the first
+  static portrait (600x900), wide capsule (920x430, so it carries the name), hero
+  (1920x620) and logo. Any kind it lacks keeps the library's own art (cover,
+  background crop). The key is Settings › SteamGridDB key (on-screen keyboard),
+  else `STEAMGRIDDB_API_KEY`, else `~/.config/xenia360/steamgriddb-key`; none is
+  embedded. The bytes written are kept in `steam-art/` so removal still
+  recognises them. Checked live against the API (search plus all four kinds
+  returned results for Hydro Thunder Hurricane).
 
 ## 2026-12-15 — Steam button on the game page; `--launch` listens for the exit combo
 

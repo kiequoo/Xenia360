@@ -564,6 +564,16 @@ impl Artwork {
     }
 
     /// (file suffix, live kind, image) of the kinds present.
+    /// Take every kind `other` has.
+    pub fn overlay(&mut self, other: Artwork) {
+        let Artwork { portrait, banner, hero, logo } = other;
+        for (mine, theirs) in [(&mut self.portrait, portrait), (&mut self.banner, banner), (&mut self.hero, hero), (&mut self.logo, logo)] {
+            if theirs.is_some() {
+                *mine = theirs;
+            }
+        }
+    }
+
     fn parts(&self) -> Vec<(&'static str, live::Asset, &Image)> {
         [
             ("p", live::Asset::Portrait, &self.portrait),
