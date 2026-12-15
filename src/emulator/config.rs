@@ -38,6 +38,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::download::Build;
+use super::xenia_options::{self, OPTIONS};
 
 /// Verified `--gpu` values (case-sensitive, from `xenia_main.cc` GPU_OPTIONS).
 pub const GPU_VALUES: &[&str] = if cfg!(windows) {
@@ -70,15 +71,18 @@ pub enum Category {
     Audio,
     Input,
     System,
+    /// CPU, logging and GPU debugging options: for troubleshooting.
+    Advanced,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 6] = [
         Category::Graphics,
         Category::Display,
         Category::Audio,
         Category::Input,
         Category::System,
+        Category::Advanced,
     ];
 
     pub fn label(self) -> &'static str {
@@ -88,6 +92,19 @@ impl Category {
             Category::Audio => "Audio",
             Category::Input => "Input",
             Category::System => "System",
+            Category::Advanced => "Advanced",
+        }
+    }
+
+    /// The page tab for an option in Xenia's config table `section`.
+    pub fn of_section(section: &str) -> Category {
+        match section {
+            "GPU" | "D3D12" | "Vulkan" => Category::Graphics,
+            "Display" | "Video" | "UI" => Category::Display,
+            "APU" => Category::Audio,
+            "HID" | "HID.Key" | "SDL" => Category::Input,
+            "CPU" | "x64" | "a64" | "GPU.Debug" | "Logging" | "Memory" | "Other" => Category::Advanced,
+            _ => Category::System,
         }
     }
 }
@@ -384,10 +401,12 @@ pub enum SettingId {
     Letterbox,
     /// Index into [`TWEAKS`].
     Tweak(usize),
+    /// Index into [`xenia_options::OPTIONS`].
+    Option(usize),
 }
 
 pub struct SettingInfo {
-    pub label: &'static str,
+    pub label: String,
     pub category: Category,
     pub support: Support,
     pub help: &'static str,
@@ -407,7 +426,7 @@ const FIXED: [SettingId; 10] = [
 ];
 
 pub fn setting_info(id: SettingId) -> SettingInfo {
-    let info = |label, category, support, help| SettingInfo { label, category, support, help };
+    let info = |label: &str, category, support, help| SettingInfo { label: label.to_string(), category, support, help };
     match id {
         SettingId::Gpu => info("GPU backend", Category::Graphics, Support::Both,
             "The graphics API Xenia renders with."),
@@ -433,11 +452,29 @@ pub fn setting_info(id: SettingId) -> SettingInfo {
             let t = &TWEAKS[i];
             info(t.label, t.category, t.support, t.help)
         }
+        SettingId::Option(i) => {
+            let o = &OPTIONS[i];
+            SettingInfo {
+                label: o.label(),
+                category: Category::of_section(o.section),
+                support: option_support(o),
+                help: o.help,
+            }
+        }
     }
 }
 
-/// All settings, grouped by category (fixed ones first in each group).
-pub fn setting_order() -> Vec<SettingId> {
+fn option_support(o: &xenia_options::XeniaOption) -> Support {
+    match (o.canary.is_some(), o.edge.is_some()) {
+        (true, false) => Support::CanaryOnly,
+        (false, true) => Support::EdgeOnly,
+        _ => Support::Both,
+    }
+}
+
+/// The settings with their own controls, grouped by category (fixed ones
+/// first in each group): the rows of a game's Game settings tab.
+pub fn curated_order() -> Vec<SettingId> {
     let mut out = Vec::with_capacity(FIXED.len() + TWEAKS.len());
     for cat in Category::ALL {
         out.extend(FIXED.iter().copied().filter(|id| setting_info(*id).category == cat));
@@ -449,11 +486,44 @@ pub fn setting_order() -> Vec<SettingId> {
     out
 }
 
+/// Every setting, grouped by category: the curated ones first, then every
+/// other Xenia option by name. The rows of the Xenia settings page.
+pub fn setting_order() -> Vec<SettingId> {
+    let mut options: Vec<(String, SettingId)> =
+        xenia_options::listed().map(|i| (OPTIONS[i].label(), SettingId::Option(i))).collect();
+    options.sort_by(|a, b| a.0.cmp(&b.0));
+    let curated = curated_order();
+    let mut out = Vec::with_capacity(curated.len() + options.len());
+    for cat in Category::ALL {
+        out.extend(curated.iter().copied().filter(|id| setting_info(*id).category == cat));
+        out.extend(options.iter().map(|(_, id)| *id).filter(|id| setting_info(*id).category == cat));
+    }
+    out
+}
+
 /// Option keys a flag for this setting uses (for the build filter).
 fn flag_support(key: &str) -> Support {
     match key {
         "internal_display_resolution" => Support::EdgeOnly,
-        _ => TWEAKS.iter().find(|t| t.key == key).map_or(Support::Both, |t| t.support),
+        _ => match TWEAKS.iter().find(|t| t.key == key) {
+            Some(t) => t.support,
+            // Dedicated settings: both builds (Edge spellings in adapt_for_edge).
+            None if xenia_options::hidden(key) => Support::Both,
+            None => xenia_options::find(key).map_or(Support::Both, option_support),
+        },
+    }
+}
+
+/// Whether `flag`'s value suits `build`'s definition of a listed option
+/// (Canary and Edge define a few options with different types).
+fn option_value_fits(flag: &str, build: Build) -> bool {
+    let bare = flag.trim_start_matches("--");
+    let Some((key, value)) = bare.split_once('=') else { return true };
+    match xenia_options::find(key) {
+        Some(o) if !xenia_options::hidden(key) => o
+            .for_build(build)
+            .is_some_and(|b| b.kind.normalize(value).is_ok_and(|v| v == value)),
+        _ => true,
     }
 }
 
@@ -475,6 +545,10 @@ pub fn adapt_for_edge(flags: Vec<String>) -> Vec<String> {
             // … Maps to 'fbo' on Vulkan … Maps to 'fsi' on Vulkan".
             "--render_target_path_vulkan=fbo" => "--render_target_path=performance".to_string(),
             "--render_target_path_vulkan=fsi" => "--render_target_path=accuracy".to_string(),
+            // Edge renamed vsync (its config_helpers.h aliases vsync →
+            // guest_display_refresh_cap with the same value).
+            "--vsync=false" => "--guest_display_refresh_cap=false".to_string(),
+            "--vsync=true" => "--guest_display_refresh_cap=true".to_string(),
             _ => flag,
         })
         .collect()
@@ -482,7 +556,10 @@ pub fn adapt_for_edge(flags: Vec<String>) -> Vec<String> {
 
 /// Keep only flags `build` accepts, in its spelling.
 pub fn flags_for_build(flags: Vec<String>, build: Build) -> Vec<String> {
-    let kept: Vec<String> = flags.into_iter().filter(|f| flag_support(flag_key(f)).has(build)).collect();
+    let kept: Vec<String> = flags
+        .into_iter()
+        .filter(|f| flag_support(flag_key(f)).has(build) && option_value_fits(f, build))
+        .collect();
     if super::nexus::edge_only() {
         return super::nexus::adapt(kept);
     }
@@ -554,6 +631,10 @@ pub struct GameOverrides {
     /// ignored, so an old or hand-edited entry can't produce a bad flag.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tweaks: std::collections::BTreeMap<String, String>,
+    /// Values for the other Xenia options ([`xenia_options::OPTIONS`]) by
+    /// name, as launch values. Names that are no longer listed are ignored.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, String>,
     /// The Xenia build this game starts with ("canary" or "edge"); None
     /// follows Settings › Switch emulator. Per game only, never a flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -624,6 +705,11 @@ impl GameOverrides {
                 flags.push(format!("--{}={value}", tweak.key));
             }
         }
+        for (key, value) in &self.options {
+            if xenia_options::find(key).is_some() && !xenia_options::hidden(key) {
+                flags.push(format!("--{key}={value}"));
+            }
+        }
         flags
     }
 
@@ -690,6 +776,11 @@ impl GameOverrides {
                 let mut tweaks = base.tweaks.clone();
                 tweaks.extend(self.tweaks.clone());
                 tweaks
+            },
+            options: {
+                let mut options = base.options.clone();
+                options.extend(self.options.clone());
+                options
             },
             emulator: None,
         };
@@ -769,8 +860,9 @@ impl GameOverrides {
         self.gpu = cycle_string_list(&self.gpu, GPU_VALUES);
     }
 
-    /// The value shown for a setting ("Default" when unset).
-    pub fn setting_label(&self, id: SettingId) -> String {
+    /// The value shown for a setting ("Default" when unset); `build` picks
+    /// the definition of an option the builds define differently.
+    pub fn setting_label(&self, id: SettingId, build: Build) -> String {
         match id {
             SettingId::Fullscreen => fullscreen_label(self.fullscreen).to_string(),
             SettingId::Vsync => vsync_label(self.vsync).to_string(),
@@ -783,6 +875,10 @@ impl GameOverrides {
             SettingId::FpsOverlay => discord_label(self.fps_overlay).to_string(),
             SettingId::Letterbox => discord_label(self.letterbox).to_string(),
             SettingId::Tweak(i) => self.tweak_label(&TWEAKS[i]).to_string(),
+            SettingId::Option(i) => match self.options.get(OPTIONS[i].key) {
+                Some(value) => OPTIONS[i].shown(build).value_label(value),
+                None => "Default".to_string(),
+            },
         }
     }
 
@@ -799,11 +895,13 @@ impl GameOverrides {
             SettingId::FpsOverlay => self.fps_overlay.is_some(),
             SettingId::Letterbox => self.letterbox.is_some(),
             SettingId::Tweak(i) => self.tweak(&TWEAKS[i]).is_some(),
+            SettingId::Option(i) => self.options.contains_key(OPTIONS[i].key),
         }
     }
 
-    /// Step a setting to its next value (through Default).
-    pub fn cycle_setting(&mut self, id: SettingId) {
+    /// Step a setting to its next value (through Default). An option that
+    /// takes a typed value is left as it is (see [`Self::set_option`]).
+    pub fn cycle_setting(&mut self, id: SettingId, build: Build) {
         match id {
             SettingId::Fullscreen => self.cycle_fullscreen(),
             SettingId::Vsync => self.cycle_vsync(),
@@ -816,7 +914,31 @@ impl GameOverrides {
             SettingId::FpsOverlay => self.fps_overlay = cycle_on_off(self.fps_overlay),
             SettingId::Letterbox => self.letterbox = cycle_on_off(self.letterbox),
             SettingId::Tweak(i) => self.cycle_tweak(&TWEAKS[i]),
+            SettingId::Option(i) => {
+                let o = &OPTIONS[i];
+                let def = o.shown(build);
+                if def.cycles() {
+                    match def.next_value(self.options.get(o.key).map(String::as_str)) {
+                        Some(v) => self.options.insert(o.key.to_string(), v),
+                        None => self.options.remove(o.key),
+                    };
+                }
+            }
         }
+    }
+
+    /// Set option `i` to `input`, checked against `build`'s definition. A
+    /// value equal to Xenia's default clears it.
+    pub fn set_option(&mut self, i: usize, input: &str, build: Build) -> Result<(), String> {
+        let o = &OPTIONS[i];
+        let def = o.shown(build);
+        let value = def.kind.normalize(input)?;
+        if def.default == Some(value.as_str()) {
+            self.options.remove(o.key);
+        } else {
+            self.options.insert(o.key.to_string(), value);
+        }
+        Ok(())
     }
 
     /// Back to Default (the emulator's own config, or the global setting).
@@ -834,6 +956,9 @@ impl GameOverrides {
             SettingId::Letterbox => self.letterbox = None,
             SettingId::Tweak(i) => {
                 self.tweaks.remove(TWEAKS[i].key);
+            }
+            SettingId::Option(i) => {
+                self.options.remove(OPTIONS[i].key);
             }
         }
     }
@@ -1157,7 +1282,8 @@ mod tests {
     #[test]
     fn every_setting_is_listed_once_grouped_and_cycles_back_to_default() {
         let order = setting_order();
-        assert_eq!(order.len(), FIXED.len() + TWEAKS.len());
+        assert_eq!(curated_order().len(), FIXED.len() + TWEAKS.len());
+        assert_eq!(order.len(), FIXED.len() + TWEAKS.len() + xenia_options::listed().count());
         for (i, id) in order.iter().enumerate() {
             assert!(!order[..i].contains(id), "{id:?} listed twice");
         }
@@ -1173,15 +1299,15 @@ mod tests {
         // Every setting steps through its values and returns to Default.
         for id in order {
             let mut o = GameOverrides::default();
-            for _ in 0..8 {
-                o.cycle_setting(id);
+            for _ in 0..64 {
+                o.cycle_setting(id, Build::Canary);
                 if !o.is_set(id) {
                     break;
                 }
-                assert_ne!(o.setting_label(id), "Default");
+                assert_ne!(o.setting_label(id, Build::Canary), "Default");
             }
             assert!(!o.is_set(id), "{id:?} never returned to Default");
-            o.cycle_setting(id);
+            o.cycle_setting(id, Build::Canary);
             o.reset_setting(id);
             assert_eq!(o, GameOverrides::default());
         }
@@ -1196,7 +1322,7 @@ mod tests {
         let mut o = GameOverrides { internal_res: Some(16), ..Default::default() };
         for key in ["mulsc_round_toward_zero", "render_target_path_vulkan", "readback_resolve"] {
             let t = TWEAKS.iter().position(|t| t.key == key).unwrap();
-            o.cycle_setting(SettingId::Tweak(t));
+            o.cycle_setting(SettingId::Tweak(t), Build::Canary);
         }
         // Canary has no internal_display_resolution; Edge has no mulsc fix
         // and spells the render path and readback its own way.
@@ -1253,5 +1379,72 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(o.launch_flags(), ["--draw_resolution_scale_x=1", "--draw_resolution_scale_y=1"]);
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    fn index(key: &str) -> usize {
+        OPTIONS.iter().position(|o| o.key == key).unwrap()
+    }
+
+    #[test]
+    fn options_merge_and_pass_to_builds_that_have_them() {
+        let mut global = GameOverrides::default();
+        global.set_option(index("draw_resolution_scale_threshold"), "360", Build::Canary).unwrap();
+        global.cycle_setting(SettingId::Option(index("d3d12_allow_variable_refresh_rate_and_tearing")), Build::Canary);
+        let mut game = GameOverrides::default();
+        game.set_option(index("draw_resolution_scale_threshold"), "512", Build::Canary).unwrap();
+        // Canary only.
+        game.cycle_setting(SettingId::Option(index("mulsc_round_toward_zero")), Build::Canary);
+        let flags = game.launch_flags_over(&global);
+        assert!(flags.contains(&"--draw_resolution_scale_threshold=512".to_string()), "{flags:?}");
+        assert!(flags.contains(&"--d3d12_allow_variable_refresh_rate_and_tearing=false".to_string()));
+        let edge = flags_for_build(flags, Build::Edge);
+        assert!(!edge.iter().any(|f| f.starts_with("--mulsc_round_toward_zero")), "{edge:?}");
+    }
+
+    #[test]
+    fn typed_values_are_checked_and_defaults_clear() {
+        let mut o = GameOverrides::default();
+        let i = index("draw_resolution_scale_threshold");
+        assert!(o.set_option(i, "-5", Build::Canary).is_err());
+        o.set_option(i, "360", Build::Canary).unwrap();
+        assert_eq!(o.setting_label(SettingId::Option(i), Build::Canary), "360");
+        o.set_option(i, "0", Build::Canary).unwrap();
+        assert!(!o.is_set(SettingId::Option(i)));
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_for_a_build_is_dropped() {
+        // vulkan_validation is a bool in Canary and an int in Edge.
+        let o = GameOverrides {
+            options: [("vulkan_validation".to_string(), "true".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(flags_for_build(o.launch_flags(), Build::Canary), ["--vulkan_validation=true"]);
+        assert!(flags_for_build(o.launch_flags(), Build::Edge).is_empty());
+    }
+
+    #[test]
+    fn edge_gets_vsync_under_its_own_name() {
+        let o = GameOverrides { vsync: Some(false), ..Default::default() };
+        assert_eq!(flags_for_build(o.launch_flags(), Build::Edge), ["--guest_display_refresh_cap=false"]);
+        assert_eq!(flags_for_build(o.launch_flags(), Build::Canary), ["--vsync=false"]);
+    }
+
+    #[test]
+    fn hidden_and_unknown_option_names_never_become_flags() {
+        let o = GameOverrides {
+            options: [
+                ("storage_root".to_string(), "C:/x".to_string()),
+                ("no_such_option".to_string(), "1".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert!(o.launch_flags().is_empty());
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "xenia360"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "An Xbox 360-style console dashboard for the Xenia emulator"
 license = "GPL-3.0-or-later"
@@ -46,6 +46,11 @@ ruzstd = "0.9.1"
 slint-build = "1.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Reading the Linux release archive (.tar.gz) when Xenia360 updates itself.
+# Both were already built for this project (flate2 via zip/usvg, tar by a
+# build dependency); only tar's default features are new code.
+tar = "0.4.46"
+flate2 = "1.1"
 evdev = "0.13.2"
 x11rb = "0.13.2"
 zbus = "5.19"
